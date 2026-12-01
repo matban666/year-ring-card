@@ -1,12 +1,12 @@
 /*
- * year-ring-card — a full calendar year as a radial ring of equal-angle day
+ * year-ring-card — a calendar year, or the year to today, as a ring of equal-angle day
  * slices, each coloured by a threshold test against Home Assistant long-term
  * statistics (so it keeps working long after the recorder purge window).
  *
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -21,6 +21,7 @@ const OPERATORS = {
 const DEFAULTS = {
   title: "",
   entity: "",
+  range: "calendar",
   year: null,
   direction: "clockwise",
   start_angle: 0,
@@ -28,6 +29,8 @@ const DEFAULTS = {
   operator: "<=",
   threshold: 10,
   unit: null,
+  valid_min: null,
+  valid_max: null,
   inner_radius: 72,
   gap_angle: 0.25,
   active_color: "var(--warning-color, #f59e0b)",
@@ -41,9 +44,8 @@ const DEFAULTS = {
 };
 
 // Keys whose change forces an immediate re-fetch.
-const FETCH_KEYS = ["entity", "year", "threshold", "stat_type", "operator"];
+const FETCH_KEYS = ["entity", "range", "year", "threshold", "stat_type", "operator", "valid_min", "valid_max"];
 
-const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
 const pad = (n) => String(n).padStart(2, "0");
 const dateKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const esc = (s) =>
@@ -88,14 +90,17 @@ class YearRingCard extends HTMLElement {
 
     c.year = num(c.year, null);
     if (c.year !== null) c.year = Math.trunc(c.year);
+    if (c.range !== "calendar" && c.range !== "rolling") throw new Error("range must be calendar or rolling");
     c.direction = c.direction === "anticlockwise" ? "anticlockwise" : "clockwise";
     c.start_angle = num(c.start_angle, 0);
     if (!STAT_TYPES.includes(c.stat_type)) throw new Error(`stat_type must be one of: ${STAT_TYPES.join(", ")}`);
     if (!(c.operator in OPERATORS)) throw new Error(`operator must be one of: ${Object.keys(OPERATORS).join(" ")}`);
     c.threshold = num(c.threshold, NaN);
     if (!Number.isFinite(c.threshold)) throw new Error("threshold must be a number");
+    c.valid_min = num(c.valid_min, null);
+    c.valid_max = num(c.valid_max, null);
     c.inner_radius = clamp(num(c.inner_radius, 72), 20, 92);
-    c.gap_angle = Math.max(0, num(c.gap_angle, 0.25)); // upper clamp depends on year; applied in render
+    c.gap_angle = Math.max(0, num(c.gap_angle, 0.25)); // upper clamp depends on day count; applied in render
 
     const prev = this._config;
     const refetch = !prev || FETCH_KEYS.some((k) => prev[k] !== c[k]);
@@ -126,12 +131,23 @@ class YearRingCard extends HTMLElement {
     return { columns: 6, rows: 6, min_columns: 3, min_rows: 3 };
   }
 
-  _year() {
-    return this._config.year ?? new Date().getFullYear();
+  // The [first, last] local dates shown. Calendar: 1 Jan to 31 Dec of the year.
+  // Rolling: the day after this date last year through today (365 or 366 days).
+  _range() {
+    const now = new Date();
+    if (this._config.range === "rolling") {
+      const y = now.getFullYear();
+      const m = now.getMonth();
+      const d = now.getDate();
+      return { first: new Date(y - 1, m, d + 1), last: new Date(y, m, d), label: "the last year" };
+    }
+    const year = this._config.year ?? now.getFullYear();
+    return { first: new Date(year, 0, 1), last: new Date(year, 11, 31), label: String(year) };
   }
 
   _cacheKey() {
-    return `${this._config.entity}|${this._year()}`;
+    const { first, last } = this._range();
+    return `${this._config.entity}|${dateKey(first)}|${dateKey(last)}`;
   }
 
   _stateKey() {
@@ -147,26 +163,60 @@ class YearRingCard extends HTMLElement {
     if (this._inflight.has(key)) return;
     if (!force && entry && Date.now() - entry.fetchedAt < REFRESH_MS) return;
 
-    const year = this._year();
+    const { first, last } = this._range();
+    const firstKey = dateKey(first);
+    const lastKey = dateKey(last);
+    const { stat_type, valid_min, valid_max } = this._config;
+    const filtering = valid_min !== null || valid_max !== null;
+    // A daily min/max/mean already contains any bad reading, so with a valid
+    // range we rebuild each day from hourly statistics (also kept forever).
+    const hourly = filtering && ["min", "max", "mean"].includes(stat_type);
     this._inflight.add(key);
     try {
       const [stats, meta] = await Promise.all([
         this._hass.callWS({
           type: "recorder/statistics_during_period",
-          start_time: new Date(year, 0, 1).toISOString(),
-          end_time: new Date(year + 1, 0, 1).toISOString(),
+          start_time: first.toISOString(),
+          end_time: new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1).toISOString(),
           statistic_ids: [entity],
-          period: "day",
-          types: STAT_TYPES,
+          period: hourly ? "hour" : "day",
+          types: hourly ? ["min", "max", "mean"] : STAT_TYPES,
         }),
         this._hass
           .callWS({ type: "recorder/get_statistics_metadata", statistic_ids: [entity] })
           .catch(() => []),
       ]);
+      const ok = (v) =>
+        v !== null && v !== undefined && Number.isFinite(Number(v)) &&
+        (valid_min === null || Number(v) >= valid_min) && (valid_max === null || Number(v) <= valid_max);
       const byDate = new Map();
       for (const item of (stats && stats[entity]) || []) {
         const d = new Date(typeof item.start === "string" ? item.start : Number(item.start));
-        if (d.getFullYear() === year) byDate.set(dateKey(d), item);
+        const k = dateKey(d);
+        if (k < firstKey || k > lastKey) continue;
+        if (!hourly) {
+          if (filtering && !ok(item[stat_type])) byDate.set(k, { ignoredDay: true });
+          else byDate.set(k, item);
+          continue;
+        }
+        const day = byDate.get(k) || { min: null, max: null, mean: null, _sum: 0, _n: 0, ignored: 0 };
+        const mn = Number(item.min);
+        const mx = Number(item.max);
+        const minOk = ok(item.min);
+        const maxOk = ok(item.max);
+        if (!minOk || !maxOk) day.ignored++;
+        // If an hour's min is bad, its max (if good) is still a real reading
+        // and can only be >= the true low, so it never causes a false trigger.
+        const lo = minOk ? mn : maxOk ? mx : null;
+        const hi = maxOk ? mx : minOk ? mn : null;
+        if (lo !== null) day.min = day.min === null ? lo : Math.min(day.min, lo);
+        if (hi !== null) day.max = day.max === null ? hi : Math.max(day.max, hi);
+        if (minOk && maxOk && ok(item.mean)) {
+          day._sum += Number(item.mean);
+          day._n++;
+          day.mean = day._sum / day._n;
+        }
+        byDate.set(k, day);
       }
       const m = Array.isArray(meta) ? meta[0] : null;
       this._cache.set(key, {
@@ -195,8 +245,8 @@ class YearRingCard extends HTMLElement {
   }
 
   _days() {
-    const year = this._year();
-    const total = isLeap(year) ? 366 : 365;
+    const { first, last } = this._range();
+    const lastTime = last.getTime();
     const entry = this._cache.get(this._cacheKey());
     const today = new Date();
     const todayKey = dateKey(today);
@@ -204,8 +254,10 @@ class YearRingCard extends HTMLElement {
     const { stat_type, operator, threshold } = this._config;
     const test = OPERATORS[operator];
     const days = [];
-    for (let i = 0; i < total; i++) {
-      const date = new Date(year, 0, 1 + i); // calendar arithmetic, immune to DST
+    for (let i = 0; ; i++) {
+      // calendar arithmetic, immune to DST
+      const date = new Date(first.getFullYear(), first.getMonth(), first.getDate() + i);
+      if (date.getTime() > lastTime) break;
       const key = dateKey(date);
       const item = entry && entry.byDate.get(key);
       const raw = item ? item[stat_type] : null;
@@ -213,7 +265,8 @@ class YearRingCard extends HTMLElement {
       const future = date.getTime() > todayStart;
       let state = null;
       if (!future && Number.isFinite(value)) state = test(value, threshold);
-      days.push({ i, date, key, value: future ? null : value, state, isToday: key === todayKey });
+      const ignored = item ? (item.ignoredDay ? "value outside valid range" : item.ignored ? `${item.ignored} h of bad readings ignored` : "") : "";
+      days.push({ i, date, key, value: future ? null : value, state, ignored, isToday: key === todayKey });
     }
     return days;
   }
@@ -241,7 +294,7 @@ class YearRingCard extends HTMLElement {
       notice =
         !stateObj && !entry.hasMeta
           ? `<div class="notice error">Entity <b>${esc(c.entity)}</b> not found and has no long-term statistics.</div>`
-          : `<div class="notice">No long-term statistics for <b>${esc(c.entity)}</b> in ${this._year()}. The entity needs a <code>state_class</code>.</div>`;
+          : `<div class="notice">No long-term statistics for <b>${esc(c.entity)}</b> in ${this._range().label}. The entity needs a <code>state_class</code>.</div>`;
     }
 
     const days = this._days();
@@ -313,16 +366,27 @@ class YearRingCard extends HTMLElement {
     } catch (_) {
       monthFmt = new Intl.DateTimeFormat(undefined, { month: "short" });
     }
-    for (let m = 0; m < 12; m++) {
-      const first = days.findIndex((d) => d.date.getMonth() === m);
-      const len = new Date(days[0].date.getFullYear(), m + 1, 0).getDate();
-      if (c.show_month_ticks) {
+    // Runs of consecutive days in the same month. In rolling mode the first and
+    // last runs are partial months either side of the "now" seam.
+    const runs = [];
+    for (const d of days) {
+      const run = runs[runs.length - 1];
+      if (run && run.month === d.date.getMonth()) run.len++;
+      else runs.push({ first: d.i, len: 1, month: d.date.getMonth(), startsMonth: d.date.getDate() === 1 });
+    }
+    if (c.range === "rolling" && c.show_month_ticks) {
+      const [x0, y0] = polar(cx, cy, innerR - 5, boundary(0));
+      const [x1, y1] = polar(cx, cy, outerR + 5, boundary(0));
+      ticks += `<line class="tick seam" x1="${f(x0)}" y1="${f(y0)}" x2="${f(x1)}" y2="${f(y1)}"/>`;
+    }
+    for (const { first, len, month: m, startsMonth } of runs) {
+      if (c.show_month_ticks && startsMonth && !(c.range === "rolling" && first === 0)) {
         const a = boundary(first);
         const [x0, y0] = polar(cx, cy, innerR - 3, a);
         const [x1, y1] = polar(cx, cy, outerR + 3, a);
         ticks += `<line class="tick" x1="${f(x0)}" y1="${f(y0)}" x2="${f(x1)}" y2="${f(y1)}"/>`;
       }
-      if (c.show_month_labels) {
+      if (c.show_month_labels && len >= 8) {
         const a = c.start_angle + dir * (first + len / 2) * step;
         const [x, y] = polar(cx, cy, outerR + 9, a);
         const name = monthFmt.format(new Date(2000, m, 1)).replace(/\.$/, "");
@@ -389,7 +453,7 @@ class YearRingCard extends HTMLElement {
       const status = d.state === true ? "Triggered" : d.state === false ? "Normal" : "No data";
       tip.innerHTML = `<div class="t-date">${esc(dateStr)}</div>
         <div>${esc(c.stat_type)}: <b>${esc(valStr)}</b></div>
-        <div class="t-status"${d.state === true ? ` style="color:${esc(c.active_color)};font-weight:600"` : ""}>${status}</div>`;
+        <div class="t-status"${d.state === true ? ` style="color:${esc(c.active_color)};font-weight:600"` : ""}>${status}</div>${d.ignored ? `<div class="t-ign">${esc(d.ignored)}</div>` : ""}`;
       tip.hidden = false;
       const box = wrap.getBoundingClientRect();
       const x = ev.clientX - box.left;
@@ -455,6 +519,7 @@ class YearRingCard extends HTMLElement {
       path.day.active { stroke: var(--primary-text-color); stroke-width: .6; }
       path.day.today { stroke: var(--primary-text-color); stroke-width: .4; stroke-opacity: .7; }
       .tick { stroke: var(--secondary-text-color); stroke-width: .35; opacity: .55; pointer-events: none; }
+      .tick.seam { stroke: var(--primary-text-color); stroke-width: .6; opacity: .8; }
       .month { fill: var(--secondary-text-color); font-size: 6.2px; text-anchor: middle;
         dominant-baseline: central; pointer-events: none; }
       .pip { fill: var(--primary-text-color); pointer-events: none; }
@@ -467,6 +532,7 @@ class YearRingCard extends HTMLElement {
         border: 1px solid var(--divider-color, rgba(0,0,0,.12)); box-shadow: 0 2px 8px rgba(0,0,0,.18); }
       .t-date { font-weight: 600; }
       .t-status { color: var(--secondary-text-color); }
+      .t-ign { color: var(--secondary-text-color); font-size: 11px; font-style: italic; }
       .notice { margin-top: 8px; font-size: 13px; color: var(--secondary-text-color); }
       .notice.error { color: var(--error-color, #db4437); }
       .placeholder { padding: 16px 4px; color: var(--secondary-text-color); font-size: 14px; }
