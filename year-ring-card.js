@@ -6,7 +6,7 @@
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "1.5.1";
+const VERSION = "1.6.0";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -49,6 +49,7 @@ const DEFAULTS = {
   highlight_today: true,
   slice_more_info: false,
   show_navigation: true,
+  show_range_toggle: true,
 };
 
 // Keys whose change forces an immediate re-fetch.
@@ -81,6 +82,7 @@ class YearRingCard extends HTMLElement {
     this._inflight = new Set();
     this._renderedKey = null;
     this._gen = 0; // bumped on config changes so in-flight fetches for old settings are dropped
+    this._rangeOverride = null; // range picked with the on-card toggle
     this._offset = 0; // years stepped back (<= 0) or forward from the configured period
   }
 
@@ -105,8 +107,9 @@ class YearRingCard extends HTMLElement {
     c.range = { calendar: "calendar_year", rolling: "rolling_year" }[c.range] || c.range;
     if (c.range !== "calendar_year" && c.range !== "rolling_year")
       throw new Error("range must be calendar_year or rolling_year");
-    c.anchor = c.anchor ?? (c.range === "rolling_year" ? "now" : "new_year");
-    if (c.anchor !== "new_year" && c.anchor !== "now") throw new Error("anchor must be new_year or now");
+    // Unset anchor follows the range in force, including one picked on the card.
+    if (c.anchor != null && c.anchor !== "new_year" && c.anchor !== "now")
+      throw new Error("anchor must be new_year or now");
     c.anchor_angle = num(c.anchor_angle, num(c.start_angle, 0));
     c.direction = c.direction === "anticlockwise" ? "anticlockwise" : "clockwise";
     if (!STAT_TYPES.includes(c.stat_type)) throw new Error(`stat_type must be one of: ${STAT_TYPES.join(", ")}`);
@@ -132,6 +135,7 @@ class YearRingCard extends HTMLElement {
       this._inflight.clear();
       this._gen++;
       this._offset = 0;
+      this._rangeOverride = null;
     }
     this._renderedKey = null;
     if (this._hass) {
@@ -161,9 +165,32 @@ class YearRingCard extends HTMLElement {
   // The [first, last] local dates shown. Calendar: 1 Jan to 31 Dec of the year.
   // Rolling: the day after this date last year through today (365 or 366 days).
   // Shifted by this._offset whole years for the navigation arrows.
+  _rangeMode() {
+    return this._rangeOverride || this._config.range;
+  }
+
+  _anchor() {
+    return this._config.anchor ?? (this._rangeMode() === "rolling_year" ? "now" : "new_year");
+  }
+
+  // Switch calendar <-> rolling, keeping the year in view: calendar year Y maps
+  // to the rolling year ending on today's date in Y, and back.
+  _toggleRange(mode) {
+    const cur = this._rangeMode();
+    if (mode === cur) return;
+    const now = new Date().getFullYear();
+    const calBase = this._config.year ?? now;
+    const endYear = cur === "rolling_year" ? now + this._offset : calBase + this._offset;
+    this._rangeOverride = mode === this._config.range ? null : mode;
+    const base = mode === "rolling_year" ? now : calBase;
+    this._offset = Math.min(endYear, now) - base; // never past the period holding today
+    this._render();
+    this._fetch(false);
+  }
+
   _range(offset = this._offset) {
     const now = new Date();
-    if (this._config.range === "rolling_year") {
+    if (this._rangeMode() === "rolling_year") {
       const y = now.getFullYear() + offset;
       const m = now.getMonth();
       const d = now.getDate();
@@ -185,9 +212,9 @@ class YearRingCard extends HTMLElement {
   }
 
   // Forward stops at the period containing today; back is unlimited.
-  _canGoForward() {
+  _canGoForward(offset = this._offset) {
     const today = new Date();
-    const next = this._range(this._offset + 1);
+    const next = this._range(offset + 1);
     return next.first.getTime() <= new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
   }
 
@@ -395,7 +422,14 @@ class YearRingCard extends HTMLElement {
           <button class="next" aria-label="Next year"${this._canGoForward() ? "" : " disabled"}>${chevron("M8.59 16.58 13.17 12 8.59 7.41 10 6l6 6-6 6z")}</button>
         </div>`
       : "";
-    const header = title || nav ? `<div class="header${title ? "" : " nav-only"}">${title}${nav}</div>` : "";
+    const mode = this._rangeMode();
+    const seg = (m, label, tip) =>
+      `<button data-range="${m}" title="${tip}" aria-pressed="${m === mode}"${m === mode ? ' class="on"' : ""}>${label}</button>`;
+    const toggle = c.show_range_toggle
+      ? `<div class="range-toggle" role="group" aria-label="Range">${seg("calendar_year", "Year", "Calendar year")}${seg("rolling_year", "12 mo", "Last 12 months")}</div>`
+      : "";
+    const controls = nav || toggle ? `<div class="controls">${toggle}${nav}</div>` : "";
+    const header = title || controls ? `<div class="header${title ? "" : " nav-only"}">${title}${controls}</div>` : "";
     root.innerHTML = `${this._style()}<style class="focus"></style><ha-card>
       ${header}
       <div class="wrap">
@@ -502,13 +536,13 @@ class YearRingCard extends HTMLElement {
       if (run && run.month === d.date.getMonth()) run.len++;
       else runs.push({ first: d.i, len: 1, month: d.date.getMonth(), startsMonth: d.date.getDate() === 1 });
     }
-    if (c.range === "rolling_year" && c.show_month_ticks) {
+    if (this._rangeMode() === "rolling_year" && c.show_month_ticks) {
       const [x0, y0] = polar(cx, cy, innerR - 5, boundary(0));
       const [x1, y1] = polar(cx, cy, outerR + 5, boundary(0));
       ticks += `<line class="tick seam" x1="${f(x0)}" y1="${f(y0)}" x2="${f(x1)}" y2="${f(y1)}"/>`;
     }
     for (const { first, len, month: m, startsMonth } of runs) {
-      if (c.show_month_ticks && startsMonth && !(c.range === "rolling_year" && first === 0)) {
+      if (c.show_month_ticks && startsMonth && !(this._rangeMode() === "rolling_year" && first === 0)) {
         const a = boundary(first);
         const [x0, y0] = polar(cx, cy, innerR - 3, a);
         const [x1, y1] = polar(cx, cy, outerR + 3, a);
@@ -604,7 +638,7 @@ class YearRingCard extends HTMLElement {
   // Day-boundary index of the anchor. new_year: start of 1 Jan. now: end of
   // today; when today isn't shown (a past calendar year) use the same date.
   _anchorIndex(days) {
-    if (this._config.anchor === "new_year") {
+    if (this._anchor() === "new_year") {
       const i = days.findIndex((d) => d.date.getMonth() === 0 && d.date.getDate() === 1);
       return i < 0 ? 0 : i;
     }
@@ -754,6 +788,9 @@ class YearRingCard extends HTMLElement {
     const next = root.querySelector(".next");
     if (prev) prev.addEventListener("click", () => this._step(-1));
     if (next) next.addEventListener("click", () => this._step(1));
+    root.querySelectorAll(".range-toggle button").forEach((b) =>
+      b.addEventListener("click", () => this._toggleRange(b.dataset.range))
+    );
   }
 
   _moreInfo() {
@@ -772,8 +809,14 @@ class YearRingCard extends HTMLElement {
       .header.nav-only { justify-content: center; }
       .title { font-size: var(--ha-card-header-font-size, 20px); font-weight: 500; line-height: 1.4;
         cursor: pointer; color: var(--ha-card-header-color, var(--primary-text-color)); }
-      .nav { display: flex; align-items: center; gap: 2px; margin-left: auto; }
-      .nav-only .nav { margin-left: 0; }
+      .controls { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
+      .nav-only .controls { margin-left: 0; justify-content: center; }
+      .nav { display: flex; align-items: center; gap: 2px; }
+      .range-toggle { display: inline-flex; border: 1px solid var(--divider-color, rgba(127,127,127,.3)); border-radius: 14px; overflow: hidden; }
+      .range-toggle button { border: none; background: none; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer;
+        color: var(--secondary-text-color); line-height: 1.4; }
+      .range-toggle button.on { background: var(--primary-color, #03a9f4); color: var(--text-primary-color, #fff); cursor: default; }
+      .range-toggle button:hover:not(.on) { background: var(--secondary-background-color, rgba(127,127,127,.15)); }
       .nav button { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px;
         padding: 0; border: none; border-radius: 50%; background: none; cursor: pointer; color: var(--primary-text-color); }
       .nav button:hover:not(:disabled) { background: var(--secondary-background-color, rgba(127,127,127,.15)); }

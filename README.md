@@ -42,7 +42,7 @@ threshold: 10
 | --- | --- | --- |
 | `entity` | **required** | An entity or statistic ID with long-term statistics. Sensors need a `state_class`. |
 | `title` | none | Card header. Clicking it opens the entity's more-info dialog. |
-| `range` | `calendar_year` | `calendar_year` shows 1 January to 31 December. `rolling_year` shows the 365 days up to and including today (366 when the window includes 29 February), with a seam line where the newest day meets the oldest. |
+| `range` | `calendar_year` | `calendar_year` shows 1 January to 31 December. `rolling_year` shows the 365 days up to and including today (366 when the window includes 29 February), with a seam line where the newest day meets the oldest. This is the range at load; the header toggle switches it on the card. |
 | `year` | current year | The calendar year to show. Ignored for `rolling_year`. |
 | `anchor` | `new_year` for a calendar year, `now` for a rolling year | The point in the year that sits at `anchor_angle`. `new_year` is the start of 1 January. `now` is the end of today, so today is the last slice before the anchor. See [Orientation](#orientation). |
 | `anchor_angle` | `0` | Where the anchor sits, in degrees clockwise from 12 o'clock. |
@@ -66,6 +66,7 @@ threshold: 10
 | `show_center_summary` | `true` | Threshold mode: the count of matching days, plus recorded days and the percentage. Scale mode: the average, minimum and maximum, the number of recorded days and a colour legend. With `stat_type` `min`, `max` or `mean`, these are the true average (of daily means), the lowest daily min and the highest daily max, whatever the ring plots. Hovering a month swaps in that month's figures. |
 | `highlight_today` | `true` | Outline today's slice and add a dot outside it. |
 | `show_navigation` | `true` | Previous/next arrows and the period label in the header. See [Stepping through years](#stepping-through-years). |
+| `show_range_toggle` | `true` | A **Year / 12 mo** toggle in the header that switches between calendar and rolling year on the card. See [Switching range](#switching-range). |
 | `slice_more_info` | `false` | Open more-info when a slice is clicked, as well as showing the tooltip. |
 
 Colours accept any CSS colour, including theme variables such as `var(--error-color)`.
@@ -192,6 +193,12 @@ The month's name appears above the figures and the other months dim. Move off th
 The ‹ and › arrows in the header move the ring back or forward a whole year. A calendar year steps from 2026 to 2025. A rolling year steps from the year to today to the same window a year earlier. You can step back as far as you like, but not forward past the period that contains today. The period being shown appears between the arrows.
 
 Only the period on screen is loaded. Each earlier year is fetched the first time you step to it and then kept in memory, so moving between years you've already seen is instant. A finished year is never fetched again. The period containing today refreshes every 15 minutes. Changing the card's settings clears the cache and returns to the configured period.
+
+## Switching range
+
+The **Year / 12 mo** toggle in the header switches between the calendar year and the rolling 12 months without editing the card. `range` still sets which one shows when the dashboard loads, and the choice isn't saved.
+
+The year in view is kept when you switch. 2025 becomes the 12 months ending on today's date in 2025, and back again. If you haven't set `anchor`, it follows the range: 1 January for the calendar year and today for the rolling year. An explicit `anchor` stays fixed. Each range is cached separately, so switching back and forth is instant once both have loaded. Set `show_range_toggle: false` to hide the toggle.
 
 ## Ignoring bad readings
 
