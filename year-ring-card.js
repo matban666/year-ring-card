@@ -6,7 +6,7 @@
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "1.2.1";
+const VERSION = "1.3.0";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -21,6 +21,7 @@ const OPERATORS = {
 const DEFAULTS = {
   title: "",
   entity: "",
+  mode: "threshold", // threshold (binary) | scale (gradient)
   range: "calendar_year",
   year: null,
   direction: "clockwise",
@@ -34,6 +35,10 @@ const DEFAULTS = {
   valid_max: null,
   inner_radius: 72,
   gap_angle: 0.25,
+  scale_min: null, // null = auto from the period shown
+  scale_max: null,
+  min_color: "#3b82f6",
+  max_color: "#ef4444",
   active_color: "var(--warning-color, #f59e0b)",
   inactive_color: "rgba(148,163,184,0.2)",
   no_data_color: "rgba(148,163,184,0.06)",
@@ -104,8 +109,13 @@ class YearRingCard extends HTMLElement {
     c.direction = c.direction === "anticlockwise" ? "anticlockwise" : "clockwise";
     if (!STAT_TYPES.includes(c.stat_type)) throw new Error(`stat_type must be one of: ${STAT_TYPES.join(", ")}`);
     if (!(c.operator in OPERATORS)) throw new Error(`operator must be one of: ${Object.keys(OPERATORS).join(" ")}`);
+    if (c.mode !== "threshold" && c.mode !== "scale") throw new Error("mode must be threshold or scale");
     c.threshold = num(c.threshold, NaN);
-    if (!Number.isFinite(c.threshold)) throw new Error("threshold must be a number");
+    if (c.mode === "threshold" && !Number.isFinite(c.threshold)) throw new Error("threshold must be a number");
+    c.scale_min = num(c.scale_min, null);
+    c.scale_max = num(c.scale_max, null);
+    if (c.scale_min !== null && c.scale_max !== null && c.scale_min >= c.scale_max)
+      throw new Error("scale_min must be less than scale_max");
     c.valid_min = num(c.valid_min, null);
     c.valid_max = num(c.valid_max, null);
     c.inner_radius = clamp(num(c.inner_radius, 72), 20, 92);
@@ -283,6 +293,29 @@ class YearRingCard extends HTMLElement {
     if (key === this._cacheKey()) this._render();
   }
 
+  _fmtVal(v, withUnit = true) {
+    const lang = this._hass && (this._hass.locale?.language || this._hass.language);
+    const dp = Math.abs(v) >= 100 ? 0 : 1;
+    let out;
+    try {
+      out = Number(v.toFixed(dp)).toLocaleString(lang, { minimumFractionDigits: dp, maximumFractionDigits: dp });
+    } catch (_) {
+      out = v.toFixed(dp);
+    }
+    const unit = this._lastUnit;
+    if (!withUnit || !unit) return out;
+    return out + (unit === "%" || unit.startsWith("°") ? "" : " ") + unit;
+  }
+
+  // Colour-scale ends: configured, or the lowest/highest value in the period shown.
+  _scaleRange(days) {
+    const vals = days.filter((d) => d.recorded).map((d) => d.value);
+    let lo = this._config.scale_min ?? (vals.length ? Math.min(...vals) : 0);
+    let hi = this._config.scale_max ?? (vals.length ? Math.max(...vals) : 1);
+    if (hi < lo) [lo, hi] = [hi, lo]; // one end fixed, the other auto past it
+    return { lo, hi };
+  }
+
   _unit(entry) {
     if (this._config.unit != null) return String(this._config.unit);
     const st = this._hass && this._hass.states[this._config.entity];
@@ -308,10 +341,10 @@ class YearRingCard extends HTMLElement {
       const raw = item ? item[stat_type] : null;
       const value = raw === null || raw === undefined || raw === "" ? null : Number(raw);
       const future = date.getTime() > todayStart;
-      let state = null;
-      if (!future && Number.isFinite(value)) state = test(value, threshold);
+      const recorded = !future && Number.isFinite(value);
+      const state = recorded && this._config.mode === "threshold" ? test(value, threshold) : null;
       const ignored = item ? (item.ignoredDay ? "value outside valid range" : item.ignored ? `${item.ignored} h of bad readings ignored` : "") : "";
-      days.push({ i, date, key, value: future ? null : value, state, ignored, isToday: key === todayKey });
+      days.push({ i, date, key, value: recorded ? value : null, recorded, state, ignored, isToday: key === todayKey });
     }
     return days;
   }
@@ -395,7 +428,17 @@ class YearRingCard extends HTMLElement {
     const boundary = (i) => pos(i);
     const centre = (i) => pos(i + 0.5);
 
-    const colour = (d) => (d.state === true ? c.active_color : d.state === false ? c.inactive_color : c.no_data_color);
+    const scale = c.mode === "scale" ? this._scaleRange(days) : null;
+    // color-mix accepts any CSS colour, including theme variables.
+    const mix = (t) => `color-mix(in oklab, ${c.max_color} ${f(t * 100)}%, ${c.min_color})`;
+    const colour = (d) => {
+      if (scale) {
+        if (!d.recorded) return c.no_data_color;
+        const t = scale.hi > scale.lo ? clamp((d.value - scale.lo) / (scale.hi - scale.lo), 0, 1) : 0.5;
+        return mix(t);
+      }
+      return d.state === true ? c.active_color : d.state === false ? c.inactive_color : c.no_data_color;
+    };
 
     let wedges = "";
     for (const d of days) {
@@ -458,7 +501,29 @@ class YearRingCard extends HTMLElement {
     }
 
     let summary = "";
-    if (c.show_center_summary) {
+    if (c.show_center_summary && scale) {
+      const vals = days.filter((d) => d.recorded).map((d) => d.value);
+      const big = clamp(innerR * 0.3, 7, 26);
+      const small = clamp(innerR * 0.13, 4, 10);
+      const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+      const sub = loading ? "loading…" : vals.length ? `avg ${c.stat_type} · ${vals.length} day${vals.length === 1 ? "" : "s"}` : "no data";
+      summary = `<text class="big" x="${cx}" y="${cy - big * 0.45}" style="font-size:${f(big)}px">${loading || avg === null ? "–" : esc(this._fmtVal(avg))}</text>
+        <text class="sub" x="${cx}" y="${cy + small * 0.5}" style="font-size:${f(small)}px">${esc(sub)}</text>`;
+      if (!loading && vals.length) {
+        // Legend: gradient bar with the scale ends either side.
+        const w = innerR * 0.75;
+        const h = small * 0.55;
+        const y0 = cy + small * 1.6;
+        const n = 24;
+        let bar = "";
+        for (let k = 0; k < n; k++)
+          bar += `<rect x="${f(cx - w / 2 + (k * w) / n)}" y="${f(y0)}" width="${f(w / n + 0.15)}" height="${f(h)}" style="fill:${esc(mix(k / (n - 1)))}"/>`;
+        const ly = y0 + h + small * 0.85;
+        summary += `<g class="legend">${bar}</g>
+          <text class="sub" x="${f(cx - w / 2)}" y="${f(ly)}" style="font-size:${f(small * 0.85)}px;text-anchor:start">${esc(this._fmtVal(scale.lo, false))}</text>
+          <text class="sub" x="${f(cx + w / 2)}" y="${f(ly)}" style="font-size:${f(small * 0.85)}px;text-anchor:end">${esc(this._fmtVal(scale.hi, false))}</text>`;
+      }
+    } else if (c.show_center_summary) {
       const triggered = days.filter((d) => d.state === true).length;
       const recorded = days.filter((d) => d.state !== null).length;
       const big = clamp(innerR * 0.5, 9, 40);
@@ -490,9 +555,10 @@ class YearRingCard extends HTMLElement {
   }
 
   _ariaLabel(days) {
-    const t = days.filter((d) => d.state === true).length;
-    const r = days.filter((d) => d.state !== null).length;
     const c = this._config;
+    const r = days.filter((d) => d.recorded).length;
+    if (c.mode === "scale") return `${c.title || c.entity}: daily ${c.stat_type} over ${r} recorded days`;
+    const t = days.filter((d) => d.state === true).length;
     return `${c.title || c.entity}: ${t} of ${r} recorded days with ${c.stat_type} ${c.operator} ${c.threshold}`;
   }
 
@@ -514,15 +580,17 @@ class YearRingCard extends HTMLElement {
       } catch (_) {
         dateStr = d.date.toDateString();
       }
-      const unit = this._lastUnit;
-      const valStr =
-        d.value === null
-          ? "—"
-          : `${Number(d.value.toFixed(Math.abs(d.value) >= 100 ? 0 : 1)).toLocaleString(lang, { minimumFractionDigits: Math.abs(d.value) >= 100 ? 0 : 1 })}${unit ? (unit === "%" ? "" : " ") + unit : ""}`;
-      const status = d.state === true ? "Triggered" : d.state === false ? "Normal" : "No data";
+      const valStr = d.value === null ? "—" : this._fmtVal(d.value);
+      let statusRow = "";
+      if (c.mode === "threshold") {
+        const status = d.state === true ? "Triggered" : d.state === false ? "Normal" : "No data";
+        statusRow = `<div class="t-status"${d.state === true ? ` style="color:${esc(c.active_color)};font-weight:600"` : ""}>${status}</div>`;
+      } else if (!d.recorded) {
+        statusRow = `<div class="t-status">No data</div>`;
+      }
       tip.innerHTML = `<div class="t-date">${esc(dateStr)}</div>
         <div>${esc(c.stat_type)}: <b>${esc(valStr)}</b></div>
-        <div class="t-status"${d.state === true ? ` style="color:${esc(c.active_color)};font-weight:600"` : ""}>${status}</div>${d.ignored ? `<div class="t-ign">${esc(d.ignored)}</div>` : ""}`;
+        ${statusRow}${d.ignored ? `<div class="t-ign">${esc(d.ignored)}</div>` : ""}`;
       tip.hidden = false;
       const box = wrap.getBoundingClientRect();
       const x = ev.clientX - box.left;

@@ -2,11 +2,11 @@
 
 <img src="images/screenshot.png" alt="Year Ring Card showing battery-empty days over the last year" width="420">
 
-A Home Assistant Lovelace card that draws a year as a ring of day slices: either a calendar year, or the last 365 days up to today. Each day is coloured by a simple test against the entity's **long-term statistics**, such as "the battery's daily minimum was at or below 10%". Long-term statistics are never purged, so the ring still fills in long after the recorder's 10-day short-term history has gone.
+A Home Assistant Lovelace card that draws a year as a ring of day slices: either a calendar year, or the last 365 days up to today. Each day is coloured from the entity's **long-term statistics** in one of two ways. In threshold mode it is a yes/no test, such as "the battery's daily minimum was at or below 10%". In scale mode it is a colour gradient, such as each day's low temperature on a blue-to-red scale. Long-term statistics are never purged, so the ring still fills in long after the recorder's 10-day short-term history has gone.
 
 - Every day gets the same angle (360 / 365 or 366), so February really is narrower than January.
 - Clockwise or anticlockwise, with any start angle.
-- Month ticks and labels, a marker for today, and a centre count of matching days.
+- Month ticks and labels, a marker for today, and a centre summary: the count of matching days, or the average value with a colour legend.
 - Hover or tap a day to see its date, value and status.
 - Follows your Home Assistant theme in light and dark mode.
 - One JavaScript file with no dependencies and no build step.
@@ -43,20 +43,23 @@ threshold: 10
 | `year` | current year | The calendar year to show. Ignored for `rolling_year`. |
 | `anchor` | `new_year` for a calendar year, `now` for a rolling year | The point in the year that sits at `anchor_angle`. `new_year` is the start of 1 January. `now` is the end of today, so today is the last slice before the anchor. See [Orientation](#orientation). |
 | `anchor_angle` | `0` | Where the anchor sits, in degrees clockwise from 12 o'clock. |
+| `mode` | `threshold` | `threshold` colours each day by a yes/no test. `scale` colours each day along a gradient. See [Scale mode](#scale-mode). |
 | `stat_type` | `min` | `min`, `max` or `mean` for measurement sensors; `sum` or `change` for total/energy sensors. `change` is the amount the total grew that day. |
-| `operator` | `<=` | `<`, `<=`, `>`, `>=`, `==` or `!=`. Quote it in YAML. |
-| `threshold` | `10` | The number each day's value is compared against. |
+| `operator` | `<=` | Threshold mode. `<`, `<=`, `>`, `>=`, `==` or `!=`. Quote it in YAML. |
+| `threshold` | `10` | Threshold mode. The number each day's value is compared against. |
+| `scale_min` / `scale_max` | auto | Scale mode. The values that get `min_color` and `max_color`. Leave either out to use the lowest or highest value in the period shown. |
+| `min_color` / `max_color` | `#3b82f6` / `#ef4444` | Scale mode. Colours for the two ends of the scale. |
 | `valid_min` / `valid_max` | none | Readings outside this range are treated as reporting errors and ignored. See [Ignoring bad readings](#ignoring-bad-readings). |
 | `unit` | entity's unit | Unit shown in the tooltip. |
 | `direction` | `clockwise` | `clockwise` or `anticlockwise`. |
 | `inner_radius` | `72` | Inner radius as a percentage of the outer radius (20–92). Lower values make a thicker ring. |
 | `gap_angle` | `0.25` | Gap between day slices in degrees, capped at 45% of a slice. |
-| `active_color` | `var(--warning-color)` | Colour for days that meet the condition. |
+| `active_color` | `var(--warning-color)` | Threshold mode. Colour for days that meet the condition. |
 | `inactive_color` | `rgba(148,163,184,0.2)` | Colour for recorded days that don't meet it. |
 | `no_data_color` | `rgba(148,163,184,0.06)` | Colour for future days and days with no statistics. |
 | `show_month_ticks` | `true` | Thin line at the start of each month. |
 | `show_month_labels` | `true` | Short month names around the outside, in your HA language. |
-| `show_center_summary` | `true` | Count of matching days, plus recorded days and the percentage. |
+| `show_center_summary` | `true` | Threshold mode: the count of matching days, plus recorded days and the percentage. Scale mode: the average value, the number of recorded days and a colour legend. |
 | `highlight_today` | `true` | Outline today's slice and add a dot outside it. |
 | `show_navigation` | `true` | Previous/next arrows and the period label in the header. See [Stepping through years](#stepping-through-years). |
 | `slice_more_info` | `false` | Open more-info when a slice is clicked, as well as showing the tooltip. |
@@ -117,6 +120,27 @@ threshold: 10
 active_color: "#22c55e"
 ```
 
+## Scale mode
+
+Set `mode: scale` to colour each day by its value instead of a yes/no test. That suits things like temperature:
+
+```yaml
+type: custom:year-ring-card
+title: Daily low
+entity: sensor.outside_temperature
+mode: scale
+stat_type: min
+scale_min: -5          # optional; this value and below get min_color
+scale_max: 25          # optional; this value and above get max_color
+min_color: "#3b82f6"   # optional
+max_color: "#ef4444"   # optional
+gap_angle: 0           # optional; a smoother ring
+```
+
+- **Range:** with `scale_min` and `scale_max` both left out, the scale runs from the lowest to the highest value in the period shown. Each year is therefore scaled on its own as you step through. Set both ends to compare years on the same scale, or set just one and leave the other automatic.
+- **Colours:** in between, colours blend smoothly in the OKLab colour space. Any CSS colour works for the ends, including theme variables such as `var(--info-color)`. The blend uses CSS `color-mix()`, which needs Chrome 111, Safari 16.2 or Firefox 113 or later.
+- **Ignoring bad readings:** `valid_min` and `valid_max` still apply, so glitches don't stretch the scale.
+
 ## Orientation
 
 `range` decides which days are shown. `anchor` and `anchor_angle` decide how the ring is turned. All combinations work:
@@ -158,9 +182,9 @@ There is one limitation. If a real low and a glitch fall in the same clock hour,
 
 ## How it works
 
-The card calls the `recorder/statistics_during_period` websocket API once with `period: day` for the whole range. A rolling year runs from the day after today's date last year through today. That is 365 days, or 366 when the window includes 29 February, and the window moves on at midnight. Each daily bucket is matched to a local calendar date. Days are built with `new Date(year, 0, 1 + n)` rather than by adding 24 hours, so daylight-saving changes never shift a day. Results are cached for each entity and date range and refreshed every 15 minutes. Changing the entity, range, year, valid range, statistic, operator or threshold refreshes them straight away.
+The card calls the `recorder/statistics_during_period` websocket API once with `period: day` for the whole range. A rolling year runs from the day after today's date last year through today. That is 365 days, or 366 when the window includes 29 February, and the window moves on at midnight. Each daily bucket is matched to a local calendar date. Days are built with `new Date(year, 0, 1 + n)` rather than by adding 24 hours, so daylight-saving changes never shift a day. Results are cached for each entity and date range and refreshed every 15 minutes. Changing the entity, range, year, valid range, statistic, operator or threshold refreshes them straight away. Changing the scale or colours just redraws the ring.
 
-Each day ends up in one of three states:
+In threshold mode, each day ends up in one of three states:
 
 - **Triggered**: there is a value and it meets the condition.
 - **Normal**: there is a value and it doesn't meet the condition.
