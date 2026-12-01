@@ -1,5 +1,7 @@
 # Year Ring Card
 
+<img src="images/screenshot.png" alt="Year Ring Card showing battery-empty days over the last year" width="420">
+
 A Home Assistant Lovelace card that draws a year as a ring of day slices: either a calendar year, or the last 365 days up to today. Each day is coloured by a simple test against the entity's **long-term statistics**, such as "the battery's daily minimum was at or below 10%". Long-term statistics are never purged, so the ring still fills in long after the recorder's 10-day short-term history has gone.
 
 - Every day gets the same angle (360 / 365 or 366), so February really is narrower than January.
