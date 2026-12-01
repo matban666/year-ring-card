@@ -6,7 +6,7 @@
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -35,6 +35,7 @@ const DEFAULTS = {
   valid_max: null,
   inner_radius: 72,
   gap_angle: 0.25,
+  slice_length: "full", // full | value (bar from the inner ring, longer = higher)
   scale_min: null, // null = auto from the period shown
   scale_max: null,
   min_color: "#3b82f6",
@@ -112,6 +113,7 @@ class YearRingCard extends HTMLElement {
     if (c.mode !== "threshold" && c.mode !== "scale") throw new Error("mode must be threshold or scale");
     c.threshold = num(c.threshold, NaN);
     if (c.mode === "threshold" && !Number.isFinite(c.threshold)) throw new Error("threshold must be a number");
+    if (c.slice_length !== "full" && c.slice_length !== "value") throw new Error("slice_length must be full or value");
     c.scale_min = num(c.scale_min, null);
     c.scale_max = num(c.scale_max, null);
     if (c.scale_min !== null && c.scale_max !== null && c.scale_min >= c.scale_max)
@@ -428,32 +430,55 @@ class YearRingCard extends HTMLElement {
     const boundary = (i) => pos(i);
     const centre = (i) => pos(i + 0.5);
 
-    const scale = c.mode === "scale" ? this._scaleRange(days) : null;
+    const byLength = c.slice_length === "value";
+    const range = c.mode === "scale" || byLength ? this._scaleRange(days) : null;
+    const scale = c.mode === "scale" ? range : null;
+    const frac = (v) => (range.hi > range.lo ? clamp((v - range.lo) / (range.hi - range.lo), 0, 1) : 0.5);
     // color-mix accepts any CSS colour, including theme variables.
     const mix = (t) => `color-mix(in oklab, ${c.max_color} ${f(t * 100)}%, ${c.min_color})`;
     const colour = (d) => {
       if (scale) {
         if (!d.recorded) return c.no_data_color;
-        const t = scale.hi > scale.lo ? clamp((d.value - scale.lo) / (scale.hi - scale.lo), 0, 1) : 0.5;
-        return mix(t);
+        return mix(frac(d.value));
       }
       return d.state === true ? c.active_color : d.state === false ? c.inactive_color : c.no_data_color;
     };
 
+    const wedge = (r0, r1, a0, a1) => {
+      const [ox0, oy0] = polar(cx, cy, r1, a0);
+      const [ox1, oy1] = polar(cx, cy, r1, a1);
+      const [ix1, iy1] = polar(cx, cy, r0, a1);
+      const [ix0, iy0] = polar(cx, cy, r0, a0);
+      return (
+        `M${f(ox0)} ${f(oy0)}A${f(r1)} ${f(r1)} 0 0 1 ${f(ox1)} ${f(oy1)}` +
+        `L${f(ix1)} ${f(iy1)}A${f(r0)} ${f(r0)} 0 0 0 ${f(ix0)} ${f(iy0)}Z`
+      );
+    };
+    // In value-length mode a recorded day's bar is never shorter than this, so
+    // a day at the minimum is still distinguishable from a day with no data.
+    const minBar = Math.min(1, (outerR - innerR) * 0.04);
     let wedges = "";
+    let bars = "";
     for (const d of days) {
       const [lo, hi] = span(d.i);
       const a0 = lo + gap / 2;
       const a1 = hi - gap / 2;
-      const [ox0, oy0] = polar(cx, cy, outerR, a0);
-      const [ox1, oy1] = polar(cx, cy, outerR, a1);
-      const [ix1, iy1] = polar(cx, cy, innerR, a1);
-      const [ix0, iy0] = polar(cx, cy, innerR, a0);
-      const path =
-        `M${f(ox0)} ${f(oy0)}A${outerR} ${outerR} 0 0 1 ${f(ox1)} ${f(oy1)}` +
-        `L${f(ix1)} ${f(iy1)}A${f(innerR)} ${f(innerR)} 0 0 0 ${f(ix0)} ${f(iy0)}Z`;
       const cls = `day${d.isToday && c.highlight_today ? " today" : ""}`;
-      wedges += `<path class="${cls}" data-i="${d.i}" d="${path}" style="fill:${esc(colour(d))}"/>`;
+      if (!byLength) {
+        wedges += `<path class="${cls}" data-i="${d.i}" d="${wedge(innerR, outerR, a0, a1)}" style="fill:${esc(colour(d))}"/>`;
+        continue;
+      }
+      // Full-length track (hover target) behind a bar whose length is the value.
+      wedges += `<path class="${cls}" data-i="${d.i}" d="${wedge(innerR, outerR, a0, a1)}" style="fill:${esc(c.no_data_color)}"/>`;
+      if (d.recorded) {
+        const r1 = innerR + Math.max(minBar, frac(d.value) * (outerR - innerR));
+        bars += `<path class="bar" d="${wedge(innerR, r1, a0, a1)}" style="fill:${esc(colour(d))}"/>`;
+      }
+    }
+    // Threshold mode with value lengths: a guide circle where the threshold sits.
+    let guide = "";
+    if (byLength && c.mode === "threshold" && range.hi > range.lo && c.threshold > range.lo && c.threshold < range.hi) {
+      guide = `<circle class="guide" cx="${cx}" cy="${cy}" r="${f(innerR + frac(c.threshold) * (outerR - innerR))}"/>`;
     }
 
     let ticks = "";
@@ -538,7 +563,7 @@ class YearRingCard extends HTMLElement {
     }
 
     return `<svg class="ring" viewBox="0 0 ${S} ${S}" role="img" aria-label="${esc(this._ariaLabel(days))}">
-      <g class="wedges">${wedges}</g>${ticks}${labels}${pip}${summary}</svg>`;
+      <g class="wedges">${wedges}</g><g class="bars">${bars}</g>${guide}${ticks}${labels}${pip}${summary}</svg>`;
   }
 
   // Day-boundary index of the anchor. new_year: start of 1 Jan. now: end of
@@ -675,6 +700,9 @@ class YearRingCard extends HTMLElement {
       .tick.seam { stroke: var(--primary-text-color); stroke-width: .6; opacity: .8; }
       .month { fill: var(--secondary-text-color); font-size: 6.2px; text-anchor: middle;
         dominant-baseline: central; pointer-events: none; }
+      .bars path { pointer-events: none; }
+      .guide { fill: none; stroke: var(--primary-text-color); stroke-width: .35; stroke-dasharray: 1.2 1.2;
+        opacity: .5; pointer-events: none; }
       .pip { fill: var(--primary-text-color); pointer-events: none; }
       .big { fill: var(--primary-text-color); text-anchor: middle; dominant-baseline: central;
         font-weight: 500; pointer-events: none; }

@@ -47,7 +47,8 @@ threshold: 10
 | `stat_type` | `min` | `min`, `max` or `mean` for measurement sensors; `sum` or `change` for total/energy sensors. `change` is the amount the total grew that day. |
 | `operator` | `<=` | Threshold mode. `<`, `<=`, `>`, `>=`, `==` or `!=`. Quote it in YAML. |
 | `threshold` | `10` | Threshold mode. The number each day's value is compared against. |
-| `scale_min` / `scale_max` | auto | Scale mode. The values that get `min_color` and `max_color`. Leave either out to use the lowest or highest value in the period shown. |
+| `slice_length` | `full` | `full` fills every slice from the inner to the outer ring. `value` draws each day as a bar from the inner ring, with its length set by the value. Works in either mode. See [Bar length](#bar-length). |
+| `scale_min` / `scale_max` | auto | The values at the two ends of the scale: `min_color` and `max_color` in scale mode, and the inner and outer ring for `slice_length: value`. Leave either out to use the lowest or highest value in the period shown. |
 | `min_color` / `max_color` | `#3b82f6` / `#ef4444` | Scale mode. Colours for the two ends of the scale. |
 | `valid_min` / `valid_max` | none | Readings outside this range are treated as reporting errors and ignored. See [Ignoring bad readings](#ignoring-bad-readings). |
 | `unit` | entity's unit | Unit shown in the tooltip. |
@@ -140,6 +141,26 @@ gap_angle: 0           # optional; a smoother ring
 - **Range:** with `scale_min` and `scale_max` both left out, the scale runs from the lowest to the highest value in the period shown. Each year is therefore scaled on its own as you step through. Set both ends to compare years on the same scale, or set just one and leave the other automatic.
 - **Colours:** in between, colours blend smoothly in the OKLab colour space. Any CSS colour works for the ends, including theme variables such as `var(--info-color)`. The blend uses CSS `color-mix()`, which needs Chrome 111, Safari 16.2 or Firefox 113 or later.
 - **Ignoring bad readings:** `valid_min` and `valid_max` still apply, so glitches don't stretch the scale.
+
+## Bar length
+
+Set `slice_length: value` to show each day's value as the length of its slice. A bar at `scale_min` (or below) reaches only the inner ring, and a bar at `scale_max` (or above) reaches the outer ring. As with colour, either end is automatic if you leave it out.
+
+```yaml
+type: custom:year-ring-card
+title: Daily high
+entity: sensor.outside_temperature
+mode: scale
+stat_type: max
+slice_length: value
+scale_min: -5
+scale_max: 30
+```
+
+- **Scale mode:** the length and the colour both show the value. Set `min_color` and `max_color` to the same colour to show it by length alone.
+- **Threshold mode:** the length shows the value and the colour still shows Triggered or Normal. A dashed circle marks where the threshold falls.
+- **Small values:** a recorded day always gets a small stub, so a day at the minimum still looks different from a day with no data.
+- **Hover:** each day's full slot is drawn faintly behind its bar, so you can hover anywhere along it.
 
 ## Orientation
 
