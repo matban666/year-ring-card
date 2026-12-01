@@ -6,7 +6,7 @@
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "1.2.0";
+const VERSION = "1.2.1";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -472,7 +472,7 @@ class YearRingCard extends HTMLElement {
         <text class="sub" x="${cx}" y="${cy + big * 0.42}" style="font-size:${f(small)}px">${esc(sub)}</text>`;
     }
 
-    return `<svg viewBox="0 0 ${S} ${S}" role="img" aria-label="${esc(this._ariaLabel(days))}">
+    return `<svg class="ring" viewBox="0 0 ${S} ${S}" role="img" aria-label="${esc(this._ariaLabel(days))}">
       <g class="wedges">${wedges}</g>${ticks}${labels}${pip}${summary}</svg>`;
   }
 
@@ -500,7 +500,7 @@ class YearRingCard extends HTMLElement {
     const root = this.shadowRoot;
     const wrap = root.querySelector(".wrap");
     const tip = root.querySelector(".tooltip");
-    const svg = root.querySelector("svg");
+    const svg = root.querySelector("svg.ring");
     if (!wrap || !svg) return;
 
     const show = (ev, path) => {
@@ -597,7 +597,7 @@ class YearRingCard extends HTMLElement {
       .period { font-size: 14px; color: var(--secondary-text-color); min-width: 3.5em; text-align: center;
         font-variant-numeric: tabular-nums; white-space: nowrap; }
       .wrap { position: relative; width: 100%; max-width: 480px; margin: 0 auto; }
-      svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: manipulation;
+      svg.ring { display: block; width: 100%; height: auto; overflow: visible; touch-action: manipulation;
         font-family: var(--paper-font-body1_-_font-family, inherit); user-select: none; }
       path.day { cursor: pointer; transition: opacity .12s; }
       .wedges:hover path.day:not(.active) { opacity: .75; }
