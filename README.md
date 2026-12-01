@@ -67,7 +67,7 @@ threshold: 10
 | `stat_type` | `min` | `min`, `max` or `mean` for measurement sensors; `sum` or `change` for total/energy sensors. `change` is the amount the total grew that day. |
 | `operator` | `<=` | Threshold mode. `<`, `<=`, `>`, `>=`, `==` or `!=`. Quote it in YAML. |
 | `threshold` | `10` | Threshold mode. The number each day's value is compared against. |
-| `bars` | `false` | `true` draws each day as a bar from the inner ring, with its length set by the value. `false` fills every slice from the inner to the outer ring. Works in either mode. See [Bar length](#bar-length). |
+| `bars` | `false` | `false` fills every slice from the inner to the outer ring. `true` draws each day as a bar from the inner ring to its value. `min_max` draws each day as a bar from its daily min to its daily max. Works in either mode. See [Bar length](#bar-length). |
 | `scale_min` / `scale_max` | auto | The values at the two ends of the scale: `min_color` and `max_color` in scale mode, and the inner and outer ring with `bars: true`. With bars, values outside them overshoot the rings. Leave either out to use the lowest or highest value in the period shown. |
 | `min_color` / `max_color` | `#3b82f6` / `#ef4444` | Scale mode. Colours for the two ends of the scale. |
 | `valid_min` / `valid_max` | none | Readings outside this range are treated as reporting errors and ignored. See [Ignoring bad readings](#ignoring-bad-readings). |
@@ -182,6 +182,27 @@ scale_max: 30
 - **Threshold mode:** the length shows the value and the colour still shows Triggered or Normal. A dashed circle marks where the threshold falls.
 - **Small values:** a recorded day always gets a small stub, so a day at the minimum still looks different from a day with no data.
 - **Hover:** each day's full slot is drawn faintly behind its bar, so you can hover anywhere along it.
+
+### Daily min to max
+
+For a measurement such as temperature, each day has a low and a high as well as an average. Set `bars: min_max` to draw each day as a floating bar from its daily min to its daily max, against the same `scale_min`/`scale_max` rings:
+
+```yaml
+type: custom:year-ring-card
+title: Outside Temp
+entity: sensor.outside_temperature
+mode: scale
+stat_type: mean
+bars: min_max
+scale_min: -5
+scale_max: 30
+```
+
+- **Colour:** in scale mode each bar shades along its length, from `min_color` at the inner ring to `max_color` at the outer ring, so a bar is coloured by the temperature at each point. In threshold mode bars keep the triggered and not-triggered colours.
+- **`stat_type`:** still sets what the centre figures and threshold test use. The bar always shows min to max.
+- **Automatic scale:** covers the lowest daily min and the highest daily max in the period.
+- **Tooltip:** shows the day's min and max. In scale mode every day's tooltip shows its min, max and average, whatever the bar style.
+- **Days without min and max:** statistics that only have a sum (energy meters and similar) have no min or max, so those days fall back to a bar from the inner ring.
 
 ## Orientation
 

@@ -6,7 +6,7 @@
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "2.0.0";
+const VERSION = "2.1.0";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -35,7 +35,7 @@ const DEFAULTS = {
   valid_max: null,
   inner_radius: 72,
   gap_angle: 0.25,
-  bars: false, // true: each day is a bar from the inner ring, longer = higher
+  bars: false, // false | true (bar from the inner ring to the value) | "min_max" (daily min to max)
   scale_min: null, // null = auto from the period shown
   scale_max: null,
   min_color: "#3b82f6",
@@ -160,7 +160,7 @@ class YearRingCard extends HTMLElement {
     if (c.mode !== "threshold" && c.mode !== "scale") throw new Error("mode must be threshold or scale");
     c.threshold = num(c.threshold, NaN);
     if (c.mode === "threshold" && !Number.isFinite(c.threshold)) throw new Error("threshold must be a number");
-    if (typeof c.bars !== "boolean") throw new Error("bars must be true or false");
+    if (c.bars !== true && c.bars !== false && c.bars !== "min_max") throw new Error("bars must be true, false or min_max");
     c.scale_min = num(c.scale_min, null);
     c.scale_max = num(c.scale_max, null);
     if (c.scale_min !== null && c.scale_max !== null && c.scale_min >= c.scale_max)
@@ -382,7 +382,12 @@ class YearRingCard extends HTMLElement {
 
   // Colour-scale ends: configured, or the lowest/highest value in the period shown.
   _scaleRange(days) {
-    const vals = days.filter((d) => d.recorded).map((d) => d.value);
+    const rec = days.filter((d) => d.recorded);
+    // min_max bars span each day's min to max, so the auto scale covers those.
+    const vals =
+      this._config.bars === "min_max"
+        ? rec.flatMap((d) => [d.stats.min ?? d.value, d.stats.max ?? d.value])
+        : rec.map((d) => d.value);
     let lo = this._config.scale_min ?? (vals.length ? Math.min(...vals) : 0);
     let hi = this._config.scale_max ?? (vals.length ? Math.max(...vals) : 1);
     if (hi < lo) [lo, hi] = [hi, lo]; // one end fixed, the other auto past it
@@ -518,7 +523,8 @@ class YearRingCard extends HTMLElement {
     const boundary = (i) => pos(i);
     const centre = (i) => pos(i + 0.5);
 
-    const byLength = c.bars;
+    const byLength = !!c.bars;
+    const spans = c.bars === "min_max";
     const range = c.mode === "scale" || byLength ? this._scaleRange(days) : null;
     const scale = c.mode === "scale" ? range : null;
     const frac = (v) => (range.hi > range.lo ? clamp((v - range.lo) / (range.hi - range.lo), 0, 1) : 0.5);
@@ -546,6 +552,26 @@ class YearRingCard extends HTMLElement {
     // a day at the minimum is still distinguishable from a day with no data.
     const minBar = Math.min(1, (outerR - innerR) * 0.04);
     const innerFloor = innerR * 0.72; // deepest an under-range bar may reach
+    // scale_min sits on the inner ring and scale_max on the outer ring. Values
+    // beyond them overshoot: inward below the inner ring, outward past the
+    // outer ring, up to a limit that keeps clear of the centre figures and
+    // the card edge.
+    const radius = (v) => {
+      const t = range.hi > range.lo ? (v - range.lo) / (range.hi - range.lo) : 0.5;
+      return clamp(innerR + t * (outerR - innerR), innerFloor, S / 2 - 0.5);
+    };
+    // min_max bars in scale mode share one radial gradient, so every point of a
+    // bar is coloured by the value at that radius.
+    const gradId = "yrc-span";
+    let defs = "";
+    if (spans && scale) {
+      const stops = [];
+      for (let k = 0; k <= 4; k++) {
+        const t = k / 4;
+        stops.push(`<stop offset="${f((innerR + t * (outerR - innerR)) / (S / 2))}" style="stop-color:${esc(mix(t))}"/>`);
+      }
+      defs = `<defs><radialGradient id="${gradId}" gradientUnits="userSpaceOnUse" cx="${cx}" cy="${cy}" r="${S / 2}">${stops.join("")}</radialGradient></defs>`;
+    }
     let wedges = "";
     let bars = "";
     for (const d of days) {
@@ -559,16 +585,25 @@ class YearRingCard extends HTMLElement {
       }
       // Full-length track (hover target) behind a bar whose length is the value.
       wedges += `<path class="${cls}" data-i="${d.i}" data-m="${monthKey(d.date)}" d="${wedge(innerR, outerR, a0, a1)}" style="fill:${esc(c.no_data_color)}"/>`;
-      if (d.recorded) {
-        // scale_min sits on the inner ring and scale_max on the outer ring.
-        // Values beyond them overshoot: inward below the inner ring, outward
-        // past the outer ring, up to a limit that keeps clear of the centre
-        // figures and the card edge. A value at scale_min is a dot.
-        const t = range.hi > range.lo ? (d.value - range.lo) / (range.hi - range.lo) : 0.5;
-        const r = clamp(innerR + t * (outerR - innerR), innerFloor, S / 2 - 0.5);
-        const [r0, r1] = r >= innerR ? [innerR, Math.max(r, innerR + minBar)] : [r, innerR];
-        bars += `<path class="bar" data-m="${monthKey(d.date)}" d="${wedge(r0, r1, a0, a1)}" style="fill:${esc(colour(d))}"/>`;
+      if (!d.recorded) continue;
+      let r0;
+      let r1;
+      let fill = colour(d);
+      if (spans && d.stats.min !== null && d.stats.max !== null) {
+        // Floating bar from the day's min to its max; never thinner than a stub.
+        r0 = radius(d.stats.min);
+        r1 = radius(d.stats.max);
+        if (r1 - r0 < minBar) {
+          const mid = (r0 + r1) / 2;
+          [r0, r1] = [mid - minBar / 2, mid + minBar / 2];
+        }
+        if (scale) fill = `url(#${gradId})`;
+      } else {
+        // Bar from the inner ring to the value. A value at scale_min is a dot.
+        const r = radius(d.value);
+        [r0, r1] = r >= innerR ? [innerR, Math.max(r, innerR + minBar)] : [r, innerR];
       }
+      bars += `<path class="bar" data-m="${monthKey(d.date)}" d="${wedge(r0, r1, a0, a1)}" style="fill:${esc(fill)}"/>`;
     }
     // Threshold mode with value lengths: a guide circle where the threshold sits.
     let guide = "";
@@ -624,7 +659,7 @@ class YearRingCard extends HTMLElement {
     const summary = c.show_center_summary ? `<g class="summary">${this._summary(days, null)}</g>` : "";
 
     return `<svg class="ring" viewBox="0 0 ${S} ${S}" role="img" aria-label="${esc(this._ariaLabel(days))}">
-      <g class="wedges">${wedges}</g><g class="bars">${bars}</g>${guide}${ticks}${labels}${pip}${summary}</svg>`;
+      ${defs}<g class="wedges">${wedges}</g><g class="bars">${bars}</g>${guide}${ticks}${labels}${pip}${summary}</svg>`;
   }
 
   // Centre readout for a set of days: the whole period, or one month (with a
@@ -732,6 +767,19 @@ class YearRingCard extends HTMLElement {
         dateStr = d.date.toDateString();
       }
       const valStr = d.value === null ? "—" : this._fmtVal(d.value);
+      // Scale mode: the day's min, max and average. min_max bars in threshold
+      // mode: the span, plus the tested statistic unless it's min or max.
+      const st = d.stats;
+      const fv = (v) => `<b>${esc(this._fmtVal(v))}</b>`;
+      const hasSpan = st.min !== null && st.max !== null;
+      let spanRow = "";
+      if (c.mode === "scale" && (hasSpan || st.mean !== null)) {
+        if (hasSpan) spanRow += `<div>min ${fv(st.min)} · max ${fv(st.max)}</div>`;
+        if (st.mean !== null) spanRow += `<div>average ${fv(st.mean)}</div>`;
+      } else if (c.bars === "min_max" && hasSpan) {
+        spanRow = `<div>min ${fv(st.min)} · max ${fv(st.max)}</div>`;
+        if (!["min", "max"].includes(c.stat_type)) spanRow += `<div>${esc(c.stat_type)}: <b>${esc(valStr)}</b></div>`;
+      }
       let statusRow = "";
       if (c.mode === "threshold") {
         const status = d.state === true ? "Triggered" : d.state === false ? "Normal" : "No data";
@@ -740,7 +788,7 @@ class YearRingCard extends HTMLElement {
         statusRow = `<div class="t-status">No data</div>`;
       }
       tip.innerHTML = `<div class="t-date">${esc(dateStr)}</div>
-        <div>${esc(c.stat_type)}: <b>${esc(valStr)}</b></div>
+        ${spanRow ? "" : `<div>${esc(c.stat_type)}: <b>${esc(valStr)}</b></div>`}${spanRow}
         ${statusRow}${d.ignored ? `<div class="t-ign">${esc(d.ignored)}</div>` : ""}`;
       tip.hidden = false;
       const box = wrap.getBoundingClientRect();
@@ -953,7 +1001,7 @@ const LABELS = {
   inactive_color: "Not triggered colour",
   min_color: "Low colour",
   max_color: "High colour",
-  bars: "Show the value as bar length",
+  bars: "Bars",
   scale_min: "Scale min",
   scale_max: "Scale max",
   range: "Range at load",
@@ -1025,7 +1073,15 @@ function editorSchema(c) {
   } else {
     main.push(grid([{ name: "min_color", selector: SELECTOR.text }, { name: "max_color", selector: SELECTOR.text }]));
   }
-  main.push({ name: "bars", selector: SELECTOR.bool });
+  main.push({
+    name: "bars",
+    selector: {
+      select: {
+        mode: "dropdown",
+        options: opts([["off", "Off (full slices)"], ["value", "Inner ring to value"], ["min_max", "Daily min to max"]]),
+      },
+    },
+  });
   if (scale || c.bars) {
     main.push(grid([{ name: "scale_min", selector: SELECTOR.number }, { name: "scale_max", selector: SELECTOR.number }]));
   }
@@ -1102,7 +1158,8 @@ class YearRingCardEditor extends HTMLElement {
       "show_month_ticks", "show_month_labels", "show_center_summary", "highlight_today", "slice_more_info", "inner_radius", "gap_angle"]) {
       d[k] = DEFAULTS[k];
     }
-    return { ...d, anchor_angle: 0, ...c, anchor: c.anchor ?? "auto" };
+    const bars = c.bars === "min_max" ? "min_max" : c.bars ? "value" : "off";
+    return { ...d, anchor_angle: 0, ...c, anchor: c.anchor ?? "auto", bars };
   }
 
   _render() {
@@ -1134,6 +1191,7 @@ class YearRingCardEditor extends HTMLElement {
     for (const k of Object.keys(prev)) if (k in value) c[k] = value[k];
     for (const k of Object.keys(value)) if (!(k in c)) c[k] = value[k];
     if (c.anchor === "auto") delete c.anchor;
+    if (c.bars !== undefined) c.bars = { off: false, value: true, min_max: "min_max" }[c.bars] ?? c.bars;
     // Drop blanks, and defaults the user didn't already have in their YAML,
     // so the config stays short.
     for (const k of Object.keys(c)) {
