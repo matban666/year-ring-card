@@ -6,7 +6,7 @@
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "1.6.1";
+const VERSION = "1.7.0";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -499,6 +499,7 @@ class YearRingCard extends HTMLElement {
     // In value-length mode a recorded day's bar is never shorter than this, so
     // a day at the minimum is still distinguishable from a day with no data.
     const minBar = Math.min(1, (outerR - innerR) * 0.04);
+    const innerFloor = innerR * 0.72; // deepest an under-range bar may reach
     let wedges = "";
     let bars = "";
     for (const d of days) {
@@ -513,8 +514,14 @@ class YearRingCard extends HTMLElement {
       // Full-length track (hover target) behind a bar whose length is the value.
       wedges += `<path class="${cls}" data-i="${d.i}" data-m="${monthKey(d.date)}" d="${wedge(innerR, outerR, a0, a1)}" style="fill:${esc(c.no_data_color)}"/>`;
       if (d.recorded) {
-        const r1 = innerR + Math.max(minBar, frac(d.value) * (outerR - innerR));
-        bars += `<path class="bar" data-m="${monthKey(d.date)}" d="${wedge(innerR, r1, a0, a1)}" style="fill:${esc(colour(d))}"/>`;
+        // scale_min sits on the inner ring and scale_max on the outer ring.
+        // Values beyond them overshoot: inward below the inner ring, outward
+        // past the outer ring, up to a limit that keeps clear of the centre
+        // figures and the card edge. A value at scale_min is a dot.
+        const t = range.hi > range.lo ? (d.value - range.lo) / (range.hi - range.lo) : 0.5;
+        const r = clamp(innerR + t * (outerR - innerR), innerFloor, S / 2 - 0.5);
+        const [r0, r1] = r >= innerR ? [innerR, Math.max(r, innerR + minBar)] : [r, innerR];
+        bars += `<path class="bar" data-m="${monthKey(d.date)}" d="${wedge(r0, r1, a0, a1)}" style="fill:${esc(colour(d))}"/>`;
       }
     }
     // Threshold mode with value lengths: a guide circle where the threshold sits.

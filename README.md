@@ -51,7 +51,7 @@ threshold: 10
 | `operator` | `<=` | Threshold mode. `<`, `<=`, `>`, `>=`, `==` or `!=`. Quote it in YAML. |
 | `threshold` | `10` | Threshold mode. The number each day's value is compared against. |
 | `slice_length` | `full` | `full` fills every slice from the inner to the outer ring. `value` draws each day as a bar from the inner ring, with its length set by the value. Works in either mode. See [Bar length](#bar-length). |
-| `scale_min` / `scale_max` | auto | The values at the two ends of the scale: `min_color` and `max_color` in scale mode, and the inner and outer ring for `slice_length: value`. Leave either out to use the lowest or highest value in the period shown. |
+| `scale_min` / `scale_max` | auto | The values at the two ends of the scale: `min_color` and `max_color` in scale mode, and the inner and outer ring for `slice_length: value`. With `slice_length: value`, values outside them overshoot the rings. Leave either out to use the lowest or highest value in the period shown. |
 | `min_color` / `max_color` | `#3b82f6` / `#ef4444` | Scale mode. Colours for the two ends of the scale. |
 | `valid_min` / `valid_max` | none | Readings outside this range are treated as reporting errors and ignored. See [Ignoring bad readings](#ignoring-bad-readings). |
 | `unit` | entity's unit | Unit shown in the tooltip. |
@@ -148,7 +148,7 @@ gap_angle: 0           # optional; a smoother ring
 
 ## Bar length
 
-Set `slice_length: value` to show each day's value as the length of its slice. A bar at `scale_min` (or below) reaches only the inner ring, and a bar at `scale_max` (or above) reaches the outer ring. As with colour, either end is automatic if you leave it out.
+Set `slice_length: value` to show each day's value as the length of its slice. A value at `scale_min` is a dot on the inner ring, and a value at `scale_max` reaches the outer ring. Values outside that range overshoot the rings. With `scale_min: 0` and `scale_max: 30`, a reading of -2 draws inward from the inner ring towards the centre, and 35 draws outward past the outer ring. Overshoot stops before it reaches the centre figures or the edge of the card, and the colour stays at `min_color` or `max_color`. As with colour, either end is automatic if you leave it out. An automatic end matches the data, so nothing overshoots it.
 
 ```yaml
 type: custom:year-ring-card
