@@ -6,7 +6,7 @@
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -21,10 +21,11 @@ const OPERATORS = {
 const DEFAULTS = {
   title: "",
   entity: "",
-  range: "calendar",
+  range: "calendar_year",
   year: null,
   direction: "clockwise",
-  start_angle: 0,
+  anchor: null, // new_year | now; default depends on range
+  anchor_angle: null,
   stat_type: "min",
   operator: "<=",
   threshold: 10,
@@ -41,6 +42,7 @@ const DEFAULTS = {
   show_center_summary: true,
   highlight_today: true,
   slice_more_info: false,
+  show_navigation: true,
 };
 
 // Keys whose change forces an immediate re-fetch.
@@ -71,6 +73,8 @@ class YearRingCard extends HTMLElement {
     this._cache = new Map(); // `${entity}|${year}` -> { byDate, fetchedAt, unit, error }
     this._inflight = new Set();
     this._renderedKey = null;
+    this._gen = 0; // bumped on config changes so in-flight fetches for old settings are dropped
+    this._offset = 0; // years stepped back (<= 0) or forward from the configured period
   }
 
   static getStubConfig(hass) {
@@ -90,9 +94,14 @@ class YearRingCard extends HTMLElement {
 
     c.year = num(c.year, null);
     if (c.year !== null) c.year = Math.trunc(c.year);
-    if (c.range !== "calendar" && c.range !== "rolling") throw new Error("range must be calendar or rolling");
+    // v1.1.0 names kept as aliases.
+    c.range = { calendar: "calendar_year", rolling: "rolling_year" }[c.range] || c.range;
+    if (c.range !== "calendar_year" && c.range !== "rolling_year")
+      throw new Error("range must be calendar_year or rolling_year");
+    c.anchor = c.anchor ?? (c.range === "rolling_year" ? "now" : "new_year");
+    if (c.anchor !== "new_year" && c.anchor !== "now") throw new Error("anchor must be new_year or now");
+    c.anchor_angle = num(c.anchor_angle, num(c.start_angle, 0));
     c.direction = c.direction === "anticlockwise" ? "anticlockwise" : "clockwise";
-    c.start_angle = num(c.start_angle, 0);
     if (!STAT_TYPES.includes(c.stat_type)) throw new Error(`stat_type must be one of: ${STAT_TYPES.join(", ")}`);
     if (!(c.operator in OPERATORS)) throw new Error(`operator must be one of: ${Object.keys(OPERATORS).join(" ")}`);
     c.threshold = num(c.threshold, NaN);
@@ -105,7 +114,12 @@ class YearRingCard extends HTMLElement {
     const prev = this._config;
     const refetch = !prev || FETCH_KEYS.some((k) => prev[k] !== c[k]);
     this._config = c;
-    if (refetch && c.entity) this._cache.delete(this._cacheKey());
+    if (refetch) {
+      this._cache.clear(); // every cached year is stale under the new settings
+      this._inflight.clear();
+      this._gen++;
+      this._offset = 0;
+    }
     this._renderedKey = null;
     if (this._hass) {
       if (refetch) this._fetch(true);
@@ -133,16 +147,42 @@ class YearRingCard extends HTMLElement {
 
   // The [first, last] local dates shown. Calendar: 1 Jan to 31 Dec of the year.
   // Rolling: the day after this date last year through today (365 or 366 days).
-  _range() {
+  // Shifted by this._offset whole years for the navigation arrows.
+  _range(offset = this._offset) {
     const now = new Date();
-    if (this._config.range === "rolling") {
-      const y = now.getFullYear();
+    if (this._config.range === "rolling_year") {
+      const y = now.getFullYear() + offset;
       const m = now.getMonth();
       const d = now.getDate();
-      return { first: new Date(y - 1, m, d + 1), last: new Date(y, m, d), label: "the last year" };
+      const first = new Date(y - 1, m, d + 1);
+      const last = new Date(y, m, d);
+      return { first, last, label: `${this._fmtDate(first)} – ${this._fmtDate(last)}` };
     }
-    const year = this._config.year ?? now.getFullYear();
+    const year = (this._config.year ?? now.getFullYear()) + offset;
     return { first: new Date(year, 0, 1), last: new Date(year, 11, 31), label: String(year) };
+  }
+
+  _fmtDate(d) {
+    const lang = this._hass && (this._hass.locale?.language || this._hass.language);
+    try {
+      return d.toLocaleDateString(lang, { day: "numeric", month: "short", year: "numeric" });
+    } catch (_) {
+      return d.toDateString();
+    }
+  }
+
+  // Forward stops at the period containing today; back is unlimited.
+  _canGoForward() {
+    const today = new Date();
+    const next = this._range(this._offset + 1);
+    return next.first.getTime() <= new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  }
+
+  _step(delta) {
+    if (delta > 0 && !this._canGoForward()) return;
+    this._offset += delta;
+    this._render();
+    this._fetch(false);
   }
 
   _cacheKey() {
@@ -161,9 +201,12 @@ class YearRingCard extends HTMLElement {
     const key = this._cacheKey();
     const entry = this._cache.get(key);
     if (this._inflight.has(key)) return;
-    if (!force && entry && Date.now() - entry.fetchedAt < REFRESH_MS) return;
-
     const { first, last } = this._range();
+    // Finished periods never change, so once cached they are never refetched.
+    const finished = last.getTime() < new Date(new Date().setHours(0, 0, 0, 0)).getTime();
+    if (!force && entry && ((finished && !entry.error) || Date.now() - entry.fetchedAt < REFRESH_MS)) return;
+    const gen = this._gen;
+
     const firstKey = dateKey(first);
     const lastKey = dateKey(last);
     const { stat_type, valid_min, valid_max } = this._config;
@@ -186,6 +229,7 @@ class YearRingCard extends HTMLElement {
           .callWS({ type: "recorder/get_statistics_metadata", statistic_ids: [entity] })
           .catch(() => []),
       ]);
+      if (gen !== this._gen) return; // settings changed while this was in flight
       const ok = (v) =>
         v !== null && v !== undefined && Number.isFinite(Number(v)) &&
         (valid_min === null || Number(v) >= valid_min) && (valid_max === null || Number(v) <= valid_max);
@@ -227,13 +271,14 @@ class YearRingCard extends HTMLElement {
         error: null,
       });
     } catch (err) {
+      if (gen !== this._gen) return;
       this._cache.set(key, {
         byDate: new Map(),
         fetchedAt: Date.now(),
         error: (err && (err.message || err.code)) || String(err),
       });
     } finally {
-      this._inflight.delete(key);
+      if (gen === this._gen) this._inflight.delete(key);
     }
     if (key === this._cacheKey()) this._render();
   }
@@ -294,7 +339,7 @@ class YearRingCard extends HTMLElement {
       notice =
         !stateObj && !entry.hasMeta
           ? `<div class="notice error">Entity <b>${esc(c.entity)}</b> not found and has no long-term statistics.</div>`
-          : `<div class="notice">No long-term statistics for <b>${esc(c.entity)}</b> in ${this._range().label}. The entity needs a <code>state_class</code>.</div>`;
+          : `<div class="notice">No long-term statistics for <b>${esc(c.entity)}</b> in ${esc(this._range().label)}.${this._offset === 0 ? " The entity needs a <code>state_class</code>." : ""}</div>`;
     }
 
     const days = this._days();
@@ -302,11 +347,18 @@ class YearRingCard extends HTMLElement {
     this._lastDays = days;
     this._lastUnit = this._unit(entry);
 
-    const title = c.title
-      ? `<div class="header" role="button" tabindex="0">${esc(c.title)}</div>`
+    const title = c.title ? `<div class="title" role="button" tabindex="0">${esc(c.title)}</div>` : "";
+    const chevron = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+    const nav = c.show_navigation
+      ? `<div class="nav">
+          <button class="prev" aria-label="Previous year">${chevron("M15.41 16.58 10.83 12l4.58-4.59L14 6l-6 6 6 6z")}</button>
+          <span class="period">${esc(this._range().label)}</span>
+          <button class="next" aria-label="Next year"${this._canGoForward() ? "" : " disabled"}>${chevron("M8.59 16.58 13.17 12 8.59 7.41 10 6l6 6-6 6z")}</button>
+        </div>`
       : "";
+    const header = title || nav ? `<div class="header${title ? "" : " nav-only"}">${title}${nav}</div>` : "";
     root.innerHTML = `${this._style()}<ha-card>
-      ${title}
+      ${header}
       <div class="wrap">
         ${this._svg(days, loading)}
         <div class="tooltip" hidden></div>
@@ -331,13 +383,17 @@ class YearRingCard extends HTMLElement {
 
     // Day i spans [start, start + step] in the travel direction. Normalise to
     // lo < hi so every wedge is drawn as a clockwise arc regardless of direction.
+    // Angle of position x, counted in days from the start of the range. The
+    // anchor point (1 Jan 00:00, or the end of today) sits at anchor_angle.
+    const anchorAt = this._anchorIndex(days);
+    const pos = (x) => c.anchor_angle + dir * (x - anchorAt) * step;
     const span = (i) => {
-      const a = c.start_angle + dir * i * step;
-      const b = c.start_angle + dir * (i + 1) * step;
+      const a = pos(i);
+      const b = pos(i + 1);
       return [Math.min(a, b), Math.max(a, b)];
     };
-    const boundary = (i) => c.start_angle + dir * i * step;
-    const centre = (i) => c.start_angle + dir * (i + 0.5) * step;
+    const boundary = (i) => pos(i);
+    const centre = (i) => pos(i + 0.5);
 
     const colour = (d) => (d.state === true ? c.active_color : d.state === false ? c.inactive_color : c.no_data_color);
 
@@ -374,20 +430,20 @@ class YearRingCard extends HTMLElement {
       if (run && run.month === d.date.getMonth()) run.len++;
       else runs.push({ first: d.i, len: 1, month: d.date.getMonth(), startsMonth: d.date.getDate() === 1 });
     }
-    if (c.range === "rolling" && c.show_month_ticks) {
+    if (c.range === "rolling_year" && c.show_month_ticks) {
       const [x0, y0] = polar(cx, cy, innerR - 5, boundary(0));
       const [x1, y1] = polar(cx, cy, outerR + 5, boundary(0));
       ticks += `<line class="tick seam" x1="${f(x0)}" y1="${f(y0)}" x2="${f(x1)}" y2="${f(y1)}"/>`;
     }
     for (const { first, len, month: m, startsMonth } of runs) {
-      if (c.show_month_ticks && startsMonth && !(c.range === "rolling" && first === 0)) {
+      if (c.show_month_ticks && startsMonth && !(c.range === "rolling_year" && first === 0)) {
         const a = boundary(first);
         const [x0, y0] = polar(cx, cy, innerR - 3, a);
         const [x1, y1] = polar(cx, cy, outerR + 3, a);
         ticks += `<line class="tick" x1="${f(x0)}" y1="${f(y0)}" x2="${f(x1)}" y2="${f(y1)}"/>`;
       }
       if (c.show_month_labels && len >= 8) {
-        const a = c.start_angle + dir * (first + len / 2) * step;
+        const a = pos(first + len / 2);
         const [x, y] = polar(cx, cy, outerR + 9, a);
         const name = monthFmt.format(new Date(2000, m, 1)).replace(/\.$/, "");
         labels += `<text class="month" x="${f(x)}" y="${f(y)}">${esc(name)}</text>`;
@@ -418,6 +474,19 @@ class YearRingCard extends HTMLElement {
 
     return `<svg viewBox="0 0 ${S} ${S}" role="img" aria-label="${esc(this._ariaLabel(days))}">
       <g class="wedges">${wedges}</g>${ticks}${labels}${pip}${summary}</svg>`;
+  }
+
+  // Day-boundary index of the anchor. new_year: start of 1 Jan. now: end of
+  // today; when today isn't shown (a past calendar year) use the same date.
+  _anchorIndex(days) {
+    if (this._config.anchor === "new_year") {
+      const i = days.findIndex((d) => d.date.getMonth() === 0 && d.date.getDate() === 1);
+      return i < 0 ? 0 : i;
+    }
+    const now = new Date();
+    let i = days.findIndex((d) => d.isToday);
+    if (i < 0) i = days.findIndex((d) => d.date.getMonth() === now.getMonth() && d.date.getDate() === now.getDate());
+    return i < 0 ? 0 : i + 1;
   }
 
   _ariaLabel(days) {
@@ -489,13 +558,17 @@ class YearRingCard extends HTMLElement {
       if (this._config.slice_more_info) this._moreInfo();
     });
 
-    const header = root.querySelector(".header");
-    if (header) {
-      header.addEventListener("click", () => this._moreInfo());
-      header.addEventListener("keydown", (ev) => {
+    const title = root.querySelector(".title");
+    if (title) {
+      title.addEventListener("click", () => this._moreInfo());
+      title.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") this._moreInfo();
       });
     }
+    const prev = root.querySelector(".prev");
+    const next = root.querySelector(".next");
+    if (prev) prev.addEventListener("click", () => this._step(-1));
+    if (next) next.addEventListener("click", () => this._step(1));
   }
 
   _moreInfo() {
@@ -509,8 +582,20 @@ class YearRingCard extends HTMLElement {
       :host { display: block; }
       ha-card { padding: 12px 16px 16px; box-sizing: border-box; height: 100%;
         background: var(--ha-card-background, var(--card-background-color)); color: var(--primary-text-color); }
-      .header { font-size: var(--ha-card-header-font-size, 20px); font-weight: 500; line-height: 1.4;
-        padding: 4px 0 8px; cursor: pointer; color: var(--ha-card-header-color, var(--primary-text-color)); }
+      .header { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        flex-wrap: wrap; padding: 4px 0 8px; }
+      .header.nav-only { justify-content: center; }
+      .title { font-size: var(--ha-card-header-font-size, 20px); font-weight: 500; line-height: 1.4;
+        cursor: pointer; color: var(--ha-card-header-color, var(--primary-text-color)); }
+      .nav { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+      .nav-only .nav { margin-left: 0; }
+      .nav button { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px;
+        padding: 0; border: none; border-radius: 50%; background: none; cursor: pointer; color: var(--primary-text-color); }
+      .nav button:hover:not(:disabled) { background: var(--secondary-background-color, rgba(127,127,127,.15)); }
+      .nav button:disabled { opacity: .3; cursor: default; }
+      .nav button svg { width: 22px; height: 22px; fill: currentColor; }
+      .period { font-size: 14px; color: var(--secondary-text-color); min-width: 3.5em; text-align: center;
+        font-variant-numeric: tabular-nums; white-space: nowrap; }
       .wrap { position: relative; width: 100%; max-width: 480px; margin: 0 auto; }
       svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: manipulation;
         font-family: var(--paper-font-body1_-_font-family, inherit); user-select: none; }
