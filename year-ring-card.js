@@ -6,7 +6,7 @@
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "1.7.0";
+const VERSION = "2.0.0";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -35,7 +35,7 @@ const DEFAULTS = {
   valid_max: null,
   inner_radius: 72,
   gap_angle: 0.25,
-  slice_length: "full", // full | value (bar from the inner ring, longer = higher)
+  bars: false, // true: each day is a bar from the inner ring, longer = higher
   scale_min: null, // null = auto from the period shown
   scale_max: null,
   min_color: "#3b82f6",
@@ -50,6 +50,42 @@ const DEFAULTS = {
   slice_more_info: false,
   show_navigation: true,
   show_range_toggle: true,
+};
+
+// Options that only mean something in one mode. Set in the other, they're
+// ignored and the card says so.
+const THRESHOLD_ONLY = ["operator", "threshold", "active_color", "inactive_color"];
+const SCALE_ONLY = ["min_color", "max_color"];
+const SCALE_RANGE = ["scale_min", "scale_max"]; // scale mode, or bars in either mode
+
+const ignoredKeys = (config) => {
+  const has = (k) => config[k] !== undefined && config[k] !== null && config[k] !== "";
+  const mode = config.mode || "threshold";
+  const out = mode === "scale" ? THRESHOLD_ONLY.filter(has) : SCALE_ONLY.filter(has);
+  if (mode !== "scale" && !config.bars) out.push(...SCALE_RANGE.filter(has));
+  return out;
+};
+
+// v1 option names, rewritten to v2. The card rejects them with a pointer to
+// the fix; the visual editor rewrites them when it opens.
+const migrate = (config) => {
+  const c = { ...config };
+  const notes = [];
+  if (c.range === "calendar" || c.range === "rolling") {
+    notes.push(`range: ${c.range} is now range: ${c.range}_year`);
+    c.range = `${c.range}_year`;
+  }
+  if ("start_angle" in c) {
+    notes.push("start_angle is now anchor_angle");
+    if (c.anchor_angle === undefined) c.anchor_angle = c.start_angle;
+    delete c.start_angle;
+  }
+  if ("slice_length" in c) {
+    notes.push(`slice_length: ${c.slice_length} is now ${c.slice_length === "value" ? "bars: true" : "the default (remove it)"}`);
+    if (c.slice_length === "value") c.bars = true;
+    delete c.slice_length;
+  }
+  return { config: c, notes };
 };
 
 // Keys whose change forces an immediate re-fetch.
@@ -86,6 +122,11 @@ class YearRingCard extends HTMLElement {
     this._offset = 0; // years stepped back (<= 0) or forward from the configured period
   }
 
+  static async getConfigElement() {
+    await loadHaForm();
+    return document.createElement("year-ring-card-editor");
+  }
+
   static getStubConfig(hass) {
     const states = (hass && hass.states) || {};
     const pick =
@@ -99,25 +140,27 @@ class YearRingCard extends HTMLElement {
 
   setConfig(config) {
     if (!config || typeof config !== "object") throw new Error("Invalid configuration");
+    const { notes } = migrate(config);
+    if (notes.length)
+      throw new Error(`Year Ring Card v2 renamed some options: ${notes.join("; ")}. Open the visual editor to update them automatically.`);
     const c = { ...DEFAULTS, ...config };
+    this._ignored = ignoredKeys(config);
 
     c.year = num(c.year, null);
     if (c.year !== null) c.year = Math.trunc(c.year);
-    // v1.1.0 names kept as aliases.
-    c.range = { calendar: "calendar_year", rolling: "rolling_year" }[c.range] || c.range;
     if (c.range !== "calendar_year" && c.range !== "rolling_year")
       throw new Error("range must be calendar_year or rolling_year");
     // Unset anchor follows the range in force, including one picked on the card.
     if (c.anchor != null && c.anchor !== "new_year" && c.anchor !== "now")
       throw new Error("anchor must be new_year or now");
-    c.anchor_angle = num(c.anchor_angle, num(c.start_angle, 0));
+    c.anchor_angle = num(c.anchor_angle, 0);
     c.direction = c.direction === "anticlockwise" ? "anticlockwise" : "clockwise";
     if (!STAT_TYPES.includes(c.stat_type)) throw new Error(`stat_type must be one of: ${STAT_TYPES.join(", ")}`);
     if (!(c.operator in OPERATORS)) throw new Error(`operator must be one of: ${Object.keys(OPERATORS).join(" ")}`);
     if (c.mode !== "threshold" && c.mode !== "scale") throw new Error("mode must be threshold or scale");
     c.threshold = num(c.threshold, NaN);
     if (c.mode === "threshold" && !Number.isFinite(c.threshold)) throw new Error("threshold must be a number");
-    if (c.slice_length !== "full" && c.slice_length !== "value") throw new Error("slice_length must be full or value");
+    if (typeof c.bars !== "boolean") throw new Error("bars must be true or false");
     c.scale_min = num(c.scale_min, null);
     c.scale_max = num(c.scale_max, null);
     if (c.scale_min !== null && c.scale_max !== null && c.scale_min >= c.scale_max)
@@ -407,6 +450,9 @@ class YearRingCard extends HTMLElement {
           ? `<div class="notice error">Entity <b>${esc(c.entity)}</b> not found and has no long-term statistics.</div>`
           : `<div class="notice">No long-term statistics for <b>${esc(c.entity)}</b> in ${esc(this._range().label)}.${this._offset === 0 ? " The entity needs a <code>state_class</code>." : ""}</div>`;
     }
+    if (this._ignored.length) {
+      notice += `<div class="notice">Not used with these settings: ${this._ignored.map((k) => `<code>${esc(k)}</code>`).join(", ")}.</div>`;
+    }
 
     const days = this._days();
     const loading = !entry;
@@ -472,7 +518,7 @@ class YearRingCard extends HTMLElement {
     const boundary = (i) => pos(i);
     const centre = (i) => pos(i + 0.5);
 
-    const byLength = c.slice_length === "value";
+    const byLength = c.bars;
     const range = c.mode === "scale" || byLength ? this._scaleRange(days) : null;
     const scale = c.mode === "scale" ? range : null;
     const frac = (v) => (range.hi > range.lo ? clamp((v - range.lo) / (range.hi - range.lo), 0, 1) : 0.5);
@@ -871,6 +917,249 @@ class YearRingCard extends HTMLElement {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// Visual editor, built on Home Assistant's own <ha-form>.
+
+// ha-form and its selectors are lazy-loaded by the frontend. Opening a
+// built-in card's editor once pulls them in.
+async function loadHaForm() {
+  if (customElements.get("ha-form") && customElements.get("ha-entity-picker")) return;
+  try {
+    const helpers = await window.loadCardHelpers();
+    const card = await helpers.createCardElement({ type: "entities", entities: [] });
+    if (card && card.constructor.getConfigElement) await card.constructor.getConfigElement();
+  } catch (_) {
+    // Fall through: the editor shows a message if ha-form still isn't there.
+  }
+  await Promise.race([customElements.whenDefined("ha-form"), new Promise((r) => setTimeout(r, 3000))]);
+}
+
+const opts = (pairs) => pairs.map(([value, label]) => ({ value, label }));
+const SELECTOR = {
+  text: { text: {} },
+  number: { number: { mode: "box", step: "any" } },
+  bool: { boolean: {} },
+};
+
+const LABELS = {
+  entity: "Entity",
+  title: "Title",
+  mode: "Mode",
+  stat_type: "Daily statistic",
+  operator: "Operator",
+  threshold: "Threshold",
+  active_color: "Triggered colour",
+  inactive_color: "Not triggered colour",
+  min_color: "Low colour",
+  max_color: "High colour",
+  bars: "Show the value as bar length",
+  scale_min: "Scale min",
+  scale_max: "Scale max",
+  range: "Range at load",
+  year: "Year",
+  show_navigation: "Year navigation arrows",
+  show_range_toggle: "Year / 12 mo toggle",
+  anchor: "Anchor",
+  anchor_angle: "Anchor angle (°)",
+  direction: "Direction",
+  valid_min: "Valid min",
+  valid_max: "Valid max",
+  unit: "Unit",
+  inner_radius: "Inner radius (%)",
+  gap_angle: "Gap between days (°)",
+  no_data_color: "No data colour",
+  show_month_ticks: "Month ticks",
+  show_month_labels: "Month labels",
+  show_center_summary: "Centre summary",
+  highlight_today: "Highlight today",
+  slice_more_info: "Clicking a day opens more-info",
+};
+
+const HELPERS = {
+  stat_type: "Which daily long-term statistic each day uses.",
+  threshold: "A day is triggered when its statistic passes this test.",
+  active_color: `Any CSS colour. Default ${DEFAULTS.active_color}`,
+  inactive_color: `Default ${DEFAULTS.inactive_color}`,
+  min_color: `Colour at scale min. Default ${DEFAULTS.min_color}`,
+  max_color: `Colour at scale max. Default ${DEFAULTS.max_color}`,
+  scale_min: "Value at the inner ring and low colour. Blank = lowest in period.",
+  scale_max: "Value at the outer ring and high colour. Blank = highest in period.",
+  year: "Calendar year to show. Blank = this year.",
+  anchor: "What sits at the anchor angle.",
+  anchor_angle: "0 = top, 90 = right.",
+  valid_min: "Readings below this are treated as errors and ignored.",
+  valid_max: "Readings above this are treated as errors and ignored.",
+  unit: "Blank = the entity's unit.",
+};
+
+function editorSchema(c) {
+  const scale = c.mode === "scale";
+  const grid = (schema) => ({ type: "grid", name: "", schema });
+  const section = (title, icon, schema) => ({ type: "expandable", name: "", title, icon, schema });
+  const main = [
+    { name: "entity", required: true, selector: { entity: {} } },
+    { name: "title", selector: SELECTOR.text },
+    grid([
+      {
+        name: "mode",
+        selector: { select: { mode: "dropdown", options: opts([["threshold", "Threshold (count days)"], ["scale", "Scale (colour by value)"]]) } },
+      },
+      {
+        name: "stat_type",
+        selector: { select: { mode: "dropdown", options: opts([["min", "Min"], ["max", "Max"], ["mean", "Mean"], ["sum", "Sum"], ["change", "Change"]]) } },
+      },
+    ]),
+  ];
+  if (!scale) {
+    main.push(
+      grid([
+        { name: "operator", selector: { select: { mode: "dropdown", options: Object.keys(OPERATORS).map((o) => ({ value: o, label: o })) } } },
+        { name: "threshold", required: true, selector: SELECTOR.number },
+      ]),
+      grid([
+        { name: "active_color", selector: SELECTOR.text },
+        { name: "inactive_color", selector: SELECTOR.text },
+      ])
+    );
+  } else {
+    main.push(grid([{ name: "min_color", selector: SELECTOR.text }, { name: "max_color", selector: SELECTOR.text }]));
+  }
+  main.push({ name: "bars", selector: SELECTOR.bool });
+  if (scale || c.bars) {
+    main.push(grid([{ name: "scale_min", selector: SELECTOR.number }, { name: "scale_max", selector: SELECTOR.number }]));
+  }
+
+  const period = [
+    grid([
+      { name: "range", selector: { select: { mode: "dropdown", options: opts([["calendar_year", "Calendar year"], ["rolling_year", "Last 12 months"]]) } } },
+      { name: "year", selector: { number: { mode: "box", min: 1970, max: 2100, step: 1 } } },
+    ]),
+    grid([
+      { name: "show_navigation", selector: SELECTOR.bool },
+      { name: "show_range_toggle", selector: SELECTOR.bool },
+    ]),
+    grid([
+      {
+        name: "anchor",
+        selector: { select: { mode: "dropdown", options: opts([["auto", "Follow range"], ["new_year", "1 January"], ["now", "Now"]]) } },
+      },
+      { name: "anchor_angle", selector: { number: { mode: "box", min: -360, max: 360, step: 1 } } },
+    ]),
+    { name: "direction", selector: { select: { mode: "dropdown", options: opts([["clockwise", "Clockwise"], ["anticlockwise", "Anticlockwise"]]) } } },
+  ];
+
+  const readings = [
+    grid([
+      { name: "valid_min", selector: SELECTOR.number },
+      { name: "valid_max", selector: SELECTOR.number },
+    ]),
+    { name: "unit", selector: SELECTOR.text },
+  ];
+
+  const look = [
+    { name: "inner_radius", selector: { number: { mode: "slider", min: 20, max: 92, step: 1 } } },
+    grid([
+      { name: "gap_angle", selector: { number: { mode: "box", min: 0, max: 0.45, step: 0.05 } } },
+      { name: "no_data_color", selector: SELECTOR.text },
+    ]),
+    grid([
+      { name: "show_month_ticks", selector: SELECTOR.bool },
+      { name: "show_month_labels", selector: SELECTOR.bool },
+      { name: "show_center_summary", selector: SELECTOR.bool },
+      { name: "highlight_today", selector: SELECTOR.bool },
+      { name: "slice_more_info", selector: SELECTOR.bool },
+    ]),
+  ];
+
+  return [
+    ...main,
+    section("Period and orientation", "mdi:rotate-right", period),
+    section("Bad readings", "mdi:alert-circle-outline", readings),
+    section("Appearance", "mdi:palette-outline", look),
+  ];
+}
+
+class YearRingCardEditor extends HTMLElement {
+  setConfig(config) {
+    const { config: c, notes } = migrate(config || {});
+    this._config = c;
+    this._render();
+    // Rewrite v1 option names straight away so the preview works and Save keeps them.
+    if (notes.length) this._fire(c);
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._form) this._form.hass = hass;
+  }
+
+  // Fill in defaults for display, so toggles and dropdowns show what the card uses.
+  _display() {
+    const c = this._config;
+    const d = {};
+    for (const k of ["mode", "stat_type", "operator", "range", "direction", "bars", "show_navigation", "show_range_toggle",
+      "show_month_ticks", "show_month_labels", "show_center_summary", "highlight_today", "slice_more_info", "inner_radius", "gap_angle"]) {
+      d[k] = DEFAULTS[k];
+    }
+    return { ...d, anchor_angle: 0, ...c, anchor: c.anchor ?? "auto" };
+  }
+
+  _render() {
+    if (!this._config) return;
+    if (!customElements.get("ha-form")) {
+      this.innerHTML = `<p>The visual editor needs Home Assistant's form components, which didn't load. Use the code editor.</p>`;
+      return;
+    }
+    if (!this._form) {
+      this.innerHTML = "";
+      this._form = document.createElement("ha-form");
+      this._form.computeLabel = (s) => LABELS[s.name] ?? s.name;
+      this._form.computeHelper = (s) => HELPERS[s.name];
+      this._form.addEventListener("value-changed", (ev) => {
+        ev.stopPropagation();
+        this._changed(ev.detail.value);
+      });
+      this.appendChild(this._form);
+    }
+    if (this._hass) this._form.hass = this._hass;
+    this._form.data = this._display();
+    this._form.schema = editorSchema(this._form.data);
+  }
+
+  _changed(value) {
+    const prev = this._config;
+    // Keep the existing key order; new keys go at the end.
+    const c = {};
+    for (const k of Object.keys(prev)) if (k in value) c[k] = value[k];
+    for (const k of Object.keys(value)) if (!(k in c)) c[k] = value[k];
+    if (c.anchor === "auto") delete c.anchor;
+    // Drop blanks, and defaults the user didn't already have in their YAML,
+    // so the config stays short.
+    for (const k of Object.keys(c)) {
+      if (k === "type" || k === "entity") continue;
+      if (c[k] === undefined || c[k] === null || c[k] === "") delete c[k];
+      else if (c[k] === (k === "anchor_angle" ? 0 : DEFAULTS[k]) && prev[k] !== c[k]) delete c[k];
+    }
+    // Switching mode, or turning bars off, removes the options that no longer apply.
+    const mode = c.mode || "threshold";
+    if (mode !== (prev.mode || "threshold")) {
+      for (const k of mode === "scale" ? THRESHOLD_ONLY : SCALE_ONLY) delete c[k];
+      if (mode === "threshold" && c.threshold === undefined) c.threshold = DEFAULTS.threshold;
+    }
+    if (mode !== "scale" && !c.bars) for (const k of SCALE_RANGE) delete c[k];
+    this._config = c;
+    this._render();
+    this._fire(c);
+  }
+
+  _fire(config) {
+    this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
+  }
+}
+
+if (!customElements.get("year-ring-card-editor")) customElements.define("year-ring-card-editor", YearRingCardEditor);
+
 if (!customElements.get("year-ring-card")) customElements.define("year-ring-card", YearRingCard);
 
 window.customCards = window.customCards || [];
@@ -878,8 +1167,8 @@ if (!window.customCards.some((c) => c.type === "year-ring-card")) {
   window.customCards.push({
     type: "year-ring-card",
     name: "Year Ring Card",
-    description: "A full year as a ring of day slices, coloured by a threshold test on long-term statistics.",
-    preview: false,
+    description: "A year of days as a ring, from long-term statistics: count days past a threshold, or colour each day by its value.",
+    preview: true,
     documentationURL: "https://github.com/matban666/year-ring-card",
   });
 }
