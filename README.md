@@ -223,7 +223,7 @@ scale_max: 30
 Hover over any day, or over a month label, to see that month's figures in the centre:
 
 - **Threshold mode:** how many of the month's recorded days met the condition, with the percentage.
-- **Scale mode:** the month's average, minimum and maximum of the chosen statistic. For daily totals (`stat_type: sum` or `change`, such as solar kWh) the centre also shows the total for the month or the whole period, and day tooltips label the value "total".
+- **Scale mode:** the month's average, minimum and maximum of the chosen statistic. For daily totals (`stat_type: sum` or `change`, such as solar kWh) the headline figure is the total for the month or the whole period, with the average, min and max per day underneath. Day tooltips label the value "total".
 
 The month's name appears above the figures and the other months dim. Move off the ring and the centre goes back to the whole period. On a touchscreen, tap a day or a label, and tap the empty centre or anywhere around the ring to go back.
 

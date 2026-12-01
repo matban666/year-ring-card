@@ -6,7 +6,7 @@
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "2.2.0";
+const VERSION = "2.2.1";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -689,14 +689,14 @@ class YearRingCard extends HTMLElement {
       const avg = n ? means.reduce((a, b) => a + b, 0) / means.length : null;
       const lowest = n ? Math.min(...pick("min")) : null;
       const highest = n ? Math.max(...pick("max")) : null;
-      // sum/change are daily totals (energy and the like): also give the period total.
+      // sum/change are daily totals (energy and the like): headline the period total.
       const totals = ["sum", "change"].includes(c.stat_type);
       const lines = []; // [text, size factor]
       if (loading) lines.push(["loading…", 1]);
       else if (!n) lines.push(["no data", 1]);
       else {
-        if (totals) lines.push([`total ${this._fmtVal(vals.reduce((a, b) => a + b, 0))}`, 1]);
-        lines.push([`min ${this._fmtVal(lowest, false)} · max ${this._fmtVal(highest, false)}`, 1]);
+        const mm = `min ${this._fmtVal(lowest, false)} · max ${this._fmtVal(highest, false)}`;
+        lines.push([totals ? `avg ${this._fmtVal(avg, false)} · ${mm}` : mm, 1]);
         lines.push([days(n), 0.85]);
       }
       const legend = !loading && n;
@@ -705,10 +705,17 @@ class YearRingCard extends HTMLElement {
       const height = big + lines.length * lineH + legendH;
       const yBig = cy - height / 2 + big / 2;
       if (caption) out += text("caption", yBig - big * 0.85, small, caption);
-      // The big figure is the average, tagged "avg".
-      const bigStr = loading || avg === null ? "–" : this._fmtVal(avg);
-      const tag = loading || avg === null ? "" : `<tspan class="tag" dx="${f(small * 0.3)}" dy="${f(big * 0.2)}" style="font-size:${f(small)}px">avg</tspan>`;
-      out += `<text class="big" x="${cx}" y="${f(yBig)}" style="font-size:${f(big)}px">${esc(bigStr)}${tag}</text>`;
+      // The big figure: the period total for counters, else the average.
+      const bigVal = totals ? (n ? vals.reduce((a, b) => a + b, 0) : null) : avg;
+      const bigStr = loading || bigVal === null ? "–" : this._fmtVal(bigVal);
+      const tagStr = loading || bigVal === null ? "" : totals ? "total" : "avg";
+      // Shrink a long headline (e.g. "10,503 kWh total") to fit inside the ring.
+      const estW = bigStr.length * big * 0.56 + (tagStr ? small * (0.3 + tagStr.length * 0.55) : 0);
+      const bigSize = big * Math.min(1, (innerR * 1.55) / estW);
+      const tag = tagStr
+        ? `<tspan class="tag" dx="${f(small * 0.3)}" dy="${f(bigSize * 0.2)}" style="font-size:${f(small)}px">${tagStr}</tspan>`
+        : "";
+      out += `<text class="big" x="${cx}" y="${f(yBig)}" style="font-size:${f(bigSize)}px">${esc(bigStr)}${tag}</text>`;
       let y = yBig + big / 2 + lineH / 2;
       for (const [body, k] of lines) {
         out += text("sub", y, small * k, body);
