@@ -6,7 +6,7 @@
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "1.6.0";
+const VERSION = "1.6.1";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -428,8 +428,12 @@ class YearRingCard extends HTMLElement {
     const toggle = c.show_range_toggle
       ? `<div class="range-toggle" role="group" aria-label="Range">${seg("calendar_year", "Year", "Calendar year")}${seg("rolling_year", "12 mo", "Last 12 months")}</div>`
       : "";
-    const controls = nav || toggle ? `<div class="controls">${toggle}${nav}</div>` : "";
-    const header = title || controls ? `<div class="header${title ? "" : " nav-only"}">${title}${controls}</div>` : "";
+    // Title and toggle share the top row (the toggle wraps below a long title,
+    // still right-aligned); the period navigation always gets its own row so
+    // the toggle doesn't move as the period label changes width.
+    const top = title || toggle ? `<div class="top">${title}${toggle}</div>` : "";
+    const navRow = nav ? `<div class="nav-row${top ? "" : " nav-only"}">${nav}</div>` : "";
+    const header = top || navRow ? `<div class="header">${top}${navRow}</div>` : "";
     root.innerHTML = `${this._style()}<style class="focus"></style><ha-card>
       ${header}
       <div class="wrap">
@@ -804,13 +808,13 @@ class YearRingCard extends HTMLElement {
       :host { display: block; }
       ha-card { padding: 12px 16px 16px; box-sizing: border-box; height: 100%;
         background: var(--ha-card-background, var(--card-background-color)); color: var(--primary-text-color); }
-      .header { display: flex; align-items: center; justify-content: space-between; gap: 8px;
-        flex-wrap: wrap; padding: 4px 0 8px; }
-      .header.nav-only { justify-content: center; }
+      .header { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 8px; }
+      .top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+      .top .range-toggle { margin-left: auto; }
+      .nav-row { display: flex; justify-content: flex-end; }
+      .nav-row.nav-only { justify-content: center; }
       .title { font-size: var(--ha-card-header-font-size, 20px); font-weight: 500; line-height: 1.4;
         cursor: pointer; color: var(--ha-card-header-color, var(--primary-text-color)); }
-      .controls { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
-      .nav-only .controls { margin-left: 0; justify-content: center; }
       .nav { display: flex; align-items: center; gap: 2px; }
       .range-toggle { display: inline-flex; border: 1px solid var(--divider-color, rgba(127,127,127,.3)); border-radius: 14px; overflow: hidden; }
       .range-toggle button { border: none; background: none; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer;
