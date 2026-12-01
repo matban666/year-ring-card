@@ -1,8 +1,9 @@
 # Year Ring Card
 
 <p>
-  <img src="https://raw.githubusercontent.com/matban666/year-ring-card/main/images/screenshot.png" alt="Threshold mode: battery-empty days over the last year" width="380">
-  <img src="https://raw.githubusercontent.com/matban666/year-ring-card/main/images/screenshot-scale-bars.png" alt="Scale mode with bar length: daily temperature over the last year" width="380">
+  <img src="https://raw.githubusercontent.com/matban666/year-ring-card/main/images/screenshot.png" alt="Threshold mode: battery-empty days over the last 12 months" width="270">
+  <img src="https://raw.githubusercontent.com/matban666/year-ring-card/main/images/screenshot-min-max.png" alt="Scale mode with min-to-max bars: daily outside temperature over the last 12 months" width="270">
+  <img src="https://raw.githubusercontent.com/matban666/year-ring-card/main/images/screenshot-solar.png" alt="Scale mode with value bars: daily solar generation over the last 12 months" width="270">
 </p>
 
 A Home Assistant Lovelace card that draws a year as a ring of day slices: either a calendar year, or the last 365 days up to today. Each day is coloured from the entity's **long-term statistics** in one of two ways. In threshold mode it is a yes/no test, such as "the battery's daily minimum was at or below 10%". In scale mode it is a colour gradient, such as each day's low temperature on a blue-to-red scale. Long-term statistics are never purged, so the ring still fills in long after the recorder's 10-day short-term history has gone.
