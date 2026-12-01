@@ -63,7 +63,7 @@ threshold: 10
 | `no_data_color` | `rgba(148,163,184,0.06)` | Colour for future days and days with no statistics. |
 | `show_month_ticks` | `true` | Thin line at the start of each month. |
 | `show_month_labels` | `true` | Short month names around the outside, in your HA language. |
-| `show_center_summary` | `true` | Threshold mode: the count of matching days, plus recorded days and the percentage. Scale mode: the average, minimum and maximum, the number of recorded days and a colour legend. Hovering a month swaps in that month's figures. |
+| `show_center_summary` | `true` | Threshold mode: the count of matching days, plus recorded days and the percentage. Scale mode: the average, minimum and maximum, the number of recorded days and a colour legend. With `stat_type` `min`, `max` or `mean`, these are the true average (of daily means), the lowest daily min and the highest daily max, whatever the ring plots. Hovering a month swaps in that month's figures. |
 | `highlight_today` | `true` | Outline today's slice and add a dot outside it. |
 | `show_navigation` | `true` | Previous/next arrows and the period label in the header. See [Stepping through years](#stepping-through-years). |
 | `slice_more_info` | `false` | Open more-info when a slice is clicked, as well as showing the tooltip. |

@@ -6,7 +6,7 @@
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "1.5.0";
+const VERSION = "1.5.1";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -347,7 +347,10 @@ class YearRingCard extends HTMLElement {
       const recorded = !future && Number.isFinite(value);
       const state = recorded && this._config.mode === "threshold" ? test(value, threshold) : null;
       const ignored = item ? (item.ignoredDay ? "value outside valid range" : item.ignored ? `${item.ignored} h of bad readings ignored` : "") : "";
-      days.push({ i, date, key, value: recorded ? value : null, recorded, state, ignored, isToday: key === todayKey });
+      // All three daily stats, for the centre summary (true average/lowest/highest).
+      const stat = (k) => (recorded && item && Number.isFinite(Number(item[k])) && item[k] !== null ? Number(item[k]) : null);
+      const stats = { min: stat("min"), max: stat("max"), mean: stat("mean") };
+      days.push({ i, date, key, value: recorded ? value : null, recorded, stats, state, ignored, isToday: key === todayKey });
     }
     return days;
   }
@@ -548,8 +551,19 @@ class YearRingCard extends HTMLElement {
     if (scale) {
       const big = clamp(innerR * 0.3, 7, 26);
       const small = clamp(innerR * 0.13, 4, 10);
+      // For min/max/mean the centre shows the true average (of daily means), the
+      // lowest daily min and the highest daily max, whatever the ring plots.
+      // sum/change, or an entity without those stats, falls back to plotted values.
       const vals = rec.map((d) => d.value);
-      const avg = n ? vals.reduce((a, b) => a + b, 0) / n : null;
+      const pick = (k) => {
+        const v = rec.map((d) => d.stats[k]).filter((x) => x !== null);
+        return ["min", "max", "mean"].includes(c.stat_type) && v.length ? v : vals;
+      };
+      const means = pick("mean");
+      const avg = n ? means.reduce((a, b) => a + b, 0) / means.length : null;
+      const lowest = n ? Math.min(...pick("min")) : null;
+      const highest = n ? Math.max(...pick("max")) : null;
+      const trueStats = ["min", "max", "mean"].includes(c.stat_type) && means !== vals;
       const yBig = cy - big * 0.45;
       if (caption) out += text("caption", yBig - big * 0.85, small, caption);
       out += text("big", yBig, big, loading || avg === null ? "–" : this._fmtVal(avg));
@@ -557,12 +571,12 @@ class YearRingCard extends HTMLElement {
       const line1 = loading
         ? "loading…"
         : n
-          ? `min ${this._fmtVal(Math.min(...vals), false)} · max ${this._fmtVal(Math.max(...vals), false)}`
+          ? `min ${this._fmtVal(lowest, false)} · max ${this._fmtVal(highest, false)}`
           : "no data";
       out += text("sub", y1, small, line1);
       if (loading || !n) return out;
       const y2 = y1 + small * 1.2;
-      out += text("sub", y2, small * 0.85, `avg of daily ${c.stat_type} · ${days(n)}`);
+      out += text("sub", y2, small * 0.85, `${trueStats ? "average" : `avg of daily ${c.stat_type}`} · ${days(n)}`);
       // Legend: gradient bar with the scale ends either side.
       const w = innerR * 0.75;
       const h = small * 0.55;
