@@ -6,7 +6,7 @@
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "2.1.0";
+const VERSION = "2.2.0";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -689,24 +689,36 @@ class YearRingCard extends HTMLElement {
       const avg = n ? means.reduce((a, b) => a + b, 0) / means.length : null;
       const lowest = n ? Math.min(...pick("min")) : null;
       const highest = n ? Math.max(...pick("max")) : null;
-      const trueStats = ["min", "max", "mean"].includes(c.stat_type) && means !== vals;
-      const yBig = cy - big * 0.45;
+      // sum/change are daily totals (energy and the like): also give the period total.
+      const totals = ["sum", "change"].includes(c.stat_type);
+      const lines = []; // [text, size factor]
+      if (loading) lines.push(["loading…", 1]);
+      else if (!n) lines.push(["no data", 1]);
+      else {
+        if (totals) lines.push([`total ${this._fmtVal(vals.reduce((a, b) => a + b, 0))}`, 1]);
+        lines.push([`min ${this._fmtVal(lowest, false)} · max ${this._fmtVal(highest, false)}`, 1]);
+        lines.push([days(n), 0.85]);
+      }
+      const legend = !loading && n;
+      const lineH = small * 1.2;
+      const legendH = legend ? small * 0.6 + small * 0.55 + small * 1.1 : 0;
+      const height = big + lines.length * lineH + legendH;
+      const yBig = cy - height / 2 + big / 2;
       if (caption) out += text("caption", yBig - big * 0.85, small, caption);
-      out += text("big", yBig, big, loading || avg === null ? "–" : this._fmtVal(avg));
-      const y1 = yBig + big * 0.55 + small * 0.35;
-      const line1 = loading
-        ? "loading…"
-        : n
-          ? `min ${this._fmtVal(lowest, false)} · max ${this._fmtVal(highest, false)}`
-          : "no data";
-      out += text("sub", y1, small, line1);
-      if (loading || !n) return out;
-      const y2 = y1 + small * 1.2;
-      out += text("sub", y2, small * 0.85, `${trueStats ? "average" : `avg of daily ${c.stat_type}`} · ${days(n)}`);
+      // The big figure is the average, tagged "avg".
+      const bigStr = loading || avg === null ? "–" : this._fmtVal(avg);
+      const tag = loading || avg === null ? "" : `<tspan class="tag" dx="${f(small * 0.3)}" dy="${f(big * 0.2)}" style="font-size:${f(small)}px">avg</tspan>`;
+      out += `<text class="big" x="${cx}" y="${f(yBig)}" style="font-size:${f(big)}px">${esc(bigStr)}${tag}</text>`;
+      let y = yBig + big / 2 + lineH / 2;
+      for (const [body, k] of lines) {
+        out += text("sub", y, small * k, body);
+        y += lineH;
+      }
+      if (!legend) return out;
       // Legend: gradient bar with the scale ends either side.
       const w = innerR * 0.75;
       const h = small * 0.55;
-      const y0 = y2 + small * 0.9;
+      const y0 = y - lineH / 2 + small * 0.6;
       const steps = 24;
       let bar = "";
       for (let k = 0; k < steps; k++)
@@ -767,18 +779,19 @@ class YearRingCard extends HTMLElement {
         dateStr = d.date.toDateString();
       }
       const valStr = d.value === null ? "—" : this._fmtVal(d.value);
+      const statName = ["sum", "change"].includes(c.stat_type) ? "total" : c.stat_type;
       // Scale mode: the day's min, max and average. min_max bars in threshold
       // mode: the span, plus the tested statistic unless it's min or max.
       const st = d.stats;
       const fv = (v) => `<b>${esc(this._fmtVal(v))}</b>`;
       const hasSpan = st.min !== null && st.max !== null;
       let spanRow = "";
-      if (c.mode === "scale" && (hasSpan || st.mean !== null)) {
+      if (c.mode === "scale" && statName !== "total" && (hasSpan || st.mean !== null)) {
         if (hasSpan) spanRow += `<div>min ${fv(st.min)} · max ${fv(st.max)}</div>`;
         if (st.mean !== null) spanRow += `<div>average ${fv(st.mean)}</div>`;
       } else if (c.bars === "min_max" && hasSpan) {
         spanRow = `<div>min ${fv(st.min)} · max ${fv(st.max)}</div>`;
-        if (!["min", "max"].includes(c.stat_type)) spanRow += `<div>${esc(c.stat_type)}: <b>${esc(valStr)}</b></div>`;
+        if (!["min", "max"].includes(c.stat_type)) spanRow += `<div>${esc(statName)}: <b>${esc(valStr)}</b></div>`;
       }
       let statusRow = "";
       if (c.mode === "threshold") {
@@ -788,7 +801,7 @@ class YearRingCard extends HTMLElement {
         statusRow = `<div class="t-status">No data</div>`;
       }
       tip.innerHTML = `<div class="t-date">${esc(dateStr)}</div>
-        ${spanRow ? "" : `<div>${esc(c.stat_type)}: <b>${esc(valStr)}</b></div>`}${spanRow}
+        ${spanRow ? "" : `<div>${esc(statName)}: <b>${esc(valStr)}</b></div>`}${spanRow}
         ${statusRow}${d.ignored ? `<div class="t-ign">${esc(d.ignored)}</div>` : ""}`;
       tip.hidden = false;
       const box = wrap.getBoundingClientRect();
@@ -949,6 +962,7 @@ class YearRingCard extends HTMLElement {
       .big { fill: var(--primary-text-color); text-anchor: middle; dominant-baseline: central;
         font-weight: 500; pointer-events: none; }
       .sub { fill: var(--secondary-text-color); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+      .big .tag { fill: var(--secondary-text-color); font-weight: 400; letter-spacing: 0; }
       .tooltip { position: absolute; z-index: 2; pointer-events: none; white-space: nowrap;
         padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.5;
         background: var(--card-background-color, #fff); color: var(--primary-text-color);
