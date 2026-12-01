@@ -10,7 +10,7 @@ A Home Assistant Lovelace card that draws a year as a ring of day slices: either
 - Every day gets the same angle (360 / 365 or 366), so February really is narrower than January.
 - Clockwise or anticlockwise, with any start angle.
 - Month ticks and labels, a marker for today, and a centre summary: the count of matching days, or the average value with a colour legend.
-- Hover or tap a day to see its date, value and status.
+- Hover or tap a day to see its date, value and status. The centre also switches to that month's figures, and the other months dim.
 - Follows your Home Assistant theme in light and dark mode.
 - One JavaScript file with no dependencies and no build step.
 
@@ -63,7 +63,7 @@ threshold: 10
 | `no_data_color` | `rgba(148,163,184,0.06)` | Colour for future days and days with no statistics. |
 | `show_month_ticks` | `true` | Thin line at the start of each month. |
 | `show_month_labels` | `true` | Short month names around the outside, in your HA language. |
-| `show_center_summary` | `true` | Threshold mode: the count of matching days, plus recorded days and the percentage. Scale mode: the average value, the number of recorded days and a colour legend. |
+| `show_center_summary` | `true` | Threshold mode: the count of matching days, plus recorded days and the percentage. Scale mode: the average, minimum and maximum, the number of recorded days and a colour legend. Hovering a month swaps in that month's figures. |
 | `highlight_today` | `true` | Outline today's slice and add a dot outside it. |
 | `show_navigation` | `true` | Previous/next arrows and the period label in the header. See [Stepping through years](#stepping-through-years). |
 | `slice_more_info` | `false` | Open more-info when a slice is clicked, as well as showing the tooltip. |
@@ -177,6 +177,15 @@ scale_max: 30
 | `rolling_year` | `new_year` | 1 January stays at the anchor angle and the seam moves round one slice a day. |
 
 `direction` sets which way time runs from the anchor. The v1.1.0 names `calendar`, `rolling` and `start_angle` still work.
+
+## Month figures
+
+Hover over any day, or over a month label, to see that month's figures in the centre:
+
+- **Threshold mode:** how many of the month's recorded days met the condition, with the percentage.
+- **Scale mode:** the month's average, minimum and maximum of the chosen statistic.
+
+The month's name appears above the figures and the other months dim. Move off the ring and the centre goes back to the whole period. On a touchscreen, tap a day or a label, and tap the empty centre or anywhere around the ring to go back.
 
 ## Stepping through years
 

@@ -6,7 +6,7 @@
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "1.4.0";
+const VERSION = "1.5.0";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -55,6 +55,7 @@ const DEFAULTS = {
 const FETCH_KEYS = ["entity", "range", "year", "threshold", "stat_type", "operator", "valid_min", "valid_max"];
 
 const pad = (n) => String(n).padStart(2, "0");
+const monthKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
 const dateKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const esc = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -392,7 +393,7 @@ class YearRingCard extends HTMLElement {
         </div>`
       : "";
     const header = title || nav ? `<div class="header${title ? "" : " nav-only"}">${title}${nav}</div>` : "";
-    root.innerHTML = `${this._style()}<ha-card>
+    root.innerHTML = `${this._style()}<style class="focus"></style><ha-card>
       ${header}
       <div class="wrap">
         ${this._svg(days, loading)}
@@ -465,14 +466,14 @@ class YearRingCard extends HTMLElement {
       const a1 = hi - gap / 2;
       const cls = `day${d.isToday && c.highlight_today ? " today" : ""}`;
       if (!byLength) {
-        wedges += `<path class="${cls}" data-i="${d.i}" d="${wedge(innerR, outerR, a0, a1)}" style="fill:${esc(colour(d))}"/>`;
+        wedges += `<path class="${cls}" data-i="${d.i}" data-m="${monthKey(d.date)}" d="${wedge(innerR, outerR, a0, a1)}" style="fill:${esc(colour(d))}"/>`;
         continue;
       }
       // Full-length track (hover target) behind a bar whose length is the value.
-      wedges += `<path class="${cls}" data-i="${d.i}" d="${wedge(innerR, outerR, a0, a1)}" style="fill:${esc(c.no_data_color)}"/>`;
+      wedges += `<path class="${cls}" data-i="${d.i}" data-m="${monthKey(d.date)}" d="${wedge(innerR, outerR, a0, a1)}" style="fill:${esc(c.no_data_color)}"/>`;
       if (d.recorded) {
         const r1 = innerR + Math.max(minBar, frac(d.value) * (outerR - innerR));
-        bars += `<path class="bar" d="${wedge(innerR, r1, a0, a1)}" style="fill:${esc(colour(d))}"/>`;
+        bars += `<path class="bar" data-m="${monthKey(d.date)}" d="${wedge(innerR, r1, a0, a1)}" style="fill:${esc(colour(d))}"/>`;
       }
     }
     // Threshold mode with value lengths: a guide circle where the threshold sits.
@@ -514,7 +515,7 @@ class YearRingCard extends HTMLElement {
         const a = pos(first + len / 2);
         const [x, y] = polar(cx, cy, outerR + 9, a);
         const name = monthFmt.format(new Date(2000, m, 1)).replace(/\.$/, "");
-        labels += `<text class="month" x="${f(x)}" y="${f(y)}">${esc(name)}</text>`;
+        labels += `<text class="month" data-m="${monthKey(days[first].date)}" x="${f(x)}" y="${f(y)}">${esc(name)}</text>`;
       }
     }
 
@@ -525,45 +526,65 @@ class YearRingCard extends HTMLElement {
       pip = `<circle class="pip" cx="${f(x)}" cy="${f(y)}" r="1.4"/>`;
     }
 
-    let summary = "";
-    if (c.show_center_summary && scale) {
-      const vals = days.filter((d) => d.recorded).map((d) => d.value);
-      const big = clamp(innerR * 0.3, 7, 26);
-      const small = clamp(innerR * 0.13, 4, 10);
-      const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-      const sub = loading ? "loading…" : vals.length ? `avg ${c.stat_type} · ${vals.length} day${vals.length === 1 ? "" : "s"}` : "no data";
-      summary = `<text class="big" x="${cx}" y="${cy - big * 0.45}" style="font-size:${f(big)}px">${loading || avg === null ? "–" : esc(this._fmtVal(avg))}</text>
-        <text class="sub" x="${cx}" y="${cy + small * 0.5}" style="font-size:${f(small)}px">${esc(sub)}</text>`;
-      if (!loading && vals.length) {
-        // Legend: gradient bar with the scale ends either side.
-        const w = innerR * 0.75;
-        const h = small * 0.55;
-        const y0 = cy + small * 1.6;
-        const n = 24;
-        let bar = "";
-        for (let k = 0; k < n; k++)
-          bar += `<rect x="${f(cx - w / 2 + (k * w) / n)}" y="${f(y0)}" width="${f(w / n + 0.15)}" height="${f(h)}" style="fill:${esc(mix(k / (n - 1)))}"/>`;
-        const ly = y0 + h + small * 0.85;
-        summary += `<g class="legend">${bar}</g>
-          <text class="sub" x="${f(cx - w / 2)}" y="${f(ly)}" style="font-size:${f(small * 0.85)}px;text-anchor:start">${esc(this._fmtVal(scale.lo, false))}</text>
-          <text class="sub" x="${f(cx + w / 2)}" y="${f(ly)}" style="font-size:${f(small * 0.85)}px;text-anchor:end">${esc(this._fmtVal(scale.hi, false))}</text>`;
-      }
-    } else if (c.show_center_summary) {
-      const triggered = days.filter((d) => d.state === true).length;
-      const recorded = days.filter((d) => d.state !== null).length;
-      const big = clamp(innerR * 0.5, 9, 40);
-      const small = clamp(innerR * 0.15, 4, 11);
-      const sub = loading
-        ? "loading…"
-        : recorded
-          ? `of ${recorded} day${recorded === 1 ? "" : "s"} · ${Math.round((triggered / recorded) * 100)}%`
-          : "no data";
-      summary = `<text class="big" x="${cx}" y="${cy - small * 0.4}" style="font-size:${f(big)}px">${loading ? "–" : triggered}</text>
-        <text class="sub" x="${cx}" y="${cy + big * 0.42}" style="font-size:${f(small)}px">${esc(sub)}</text>`;
-    }
+    this._geom = { cx, cy, innerR, scale, mix, loading };
+    const summary = c.show_center_summary ? `<g class="summary">${this._summary(days, null)}</g>` : "";
 
     return `<svg class="ring" viewBox="0 0 ${S} ${S}" role="img" aria-label="${esc(this._ariaLabel(days))}">
       <g class="wedges">${wedges}</g><g class="bars">${bars}</g>${guide}${ticks}${labels}${pip}${summary}</svg>`;
+  }
+
+  // Centre readout for a set of days: the whole period, or one month (with a
+  // caption) while that month is hovered.
+  _summary(subset, caption) {
+    const c = this._config;
+    const { cx, cy, innerR, scale, mix, loading } = this._geom;
+    const rec = subset.filter((d) => d.recorded);
+    const n = rec.length;
+    const days = (k) => `${k} day${k === 1 ? "" : "s"}`;
+    const text = (cls, y, size, body, extra = "") =>
+      `<text class="${cls}" x="${cx}" y="${f(y)}" style="font-size:${f(size)}px${extra}">${esc(body)}</text>`;
+    let out = "";
+
+    if (scale) {
+      const big = clamp(innerR * 0.3, 7, 26);
+      const small = clamp(innerR * 0.13, 4, 10);
+      const vals = rec.map((d) => d.value);
+      const avg = n ? vals.reduce((a, b) => a + b, 0) / n : null;
+      const yBig = cy - big * 0.45;
+      if (caption) out += text("caption", yBig - big * 0.85, small, caption);
+      out += text("big", yBig, big, loading || avg === null ? "–" : this._fmtVal(avg));
+      const y1 = yBig + big * 0.55 + small * 0.35;
+      const line1 = loading
+        ? "loading…"
+        : n
+          ? `min ${this._fmtVal(Math.min(...vals), false)} · max ${this._fmtVal(Math.max(...vals), false)}`
+          : "no data";
+      out += text("sub", y1, small, line1);
+      if (loading || !n) return out;
+      const y2 = y1 + small * 1.2;
+      out += text("sub", y2, small * 0.85, `avg of daily ${c.stat_type} · ${days(n)}`);
+      // Legend: gradient bar with the scale ends either side.
+      const w = innerR * 0.75;
+      const h = small * 0.55;
+      const y0 = y2 + small * 0.9;
+      const steps = 24;
+      let bar = "";
+      for (let k = 0; k < steps; k++)
+        bar += `<rect x="${f(cx - w / 2 + (k * w) / steps)}" y="${f(y0)}" width="${f(w / steps + 0.15)}" height="${f(h)}" style="fill:${esc(mix(k / (steps - 1)))}"/>`;
+      const ly = y0 + h + small * 0.85;
+      const end = (x, anchor, v) =>
+        `<text class="sub" x="${f(x)}" y="${f(ly)}" style="font-size:${f(small * 0.85)}px;text-anchor:${anchor}">${esc(this._fmtVal(v, false))}</text>`;
+      return out + `<g class="legend">${bar}</g>` + end(cx - w / 2, "start", scale.lo) + end(cx + w / 2, "end", scale.hi);
+    }
+
+    const triggered = rec.filter((d) => d.state === true).length;
+    const big = clamp(innerR * 0.5, 9, 40);
+    const small = clamp(innerR * 0.15, 4, 11);
+    const yBig = cy - small * 0.4;
+    if (caption) out += text("caption", yBig - big * 0.7, small * 0.9, caption);
+    out += text("big", yBig, big, loading ? "–" : String(triggered));
+    const sub = loading ? "loading…" : n ? `of ${days(n)} · ${Math.round((triggered / n) * 100)}%` : "no data";
+    return out + text("sub", cy + big * 0.42, small, sub);
   }
 
   // Day-boundary index of the anchor. new_year: start of 1 Jan. now: end of
@@ -631,24 +652,81 @@ class YearRingCard extends HTMLElement {
       root.querySelectorAll("path.active").forEach((p) => p.classList.remove("active"));
       path.classList.add("active");
     };
-    const hide = () => {
+    // Month focus: centre shows that month's figures and other months dim.
+    const focusStyle = root.querySelector("style.focus");
+    const summaryG = root.querySelector("g.summary");
+    this._focusMonth = null;
+    const focus = (m) => {
+      if (m === this._focusMonth) return;
+      this._focusMonth = m;
+      if (focusStyle)
+        focusStyle.textContent = m
+          ? `.wedges path.day:not([data-m="${m}"]), .bars path:not([data-m="${m}"]) { opacity: .35; }`
+          : "";
+      if (!summaryG) return;
+      if (!m) {
+        summaryG.innerHTML = this._summary(this._lastDays, null);
+        return;
+      }
+      const subset = this._lastDays.filter((d) => monthKey(d.date) === m);
+      let caption = m;
+      try {
+        caption = subset[0].date.toLocaleDateString(this._hass.locale?.language || this._hass.language, {
+          month: "long",
+          year: "numeric",
+        });
+      } catch (_) {}
+      summaryG.innerHTML = this._summary(subset, caption);
+    };
+    const hideTip = () => {
       tip.hidden = true;
       root.querySelectorAll("path.active").forEach((p) => p.classList.remove("active"));
+    };
+    // Resetting is deferred so crossing the hairline gaps between days doesn't
+    // flash the period summary back between two days of the same month.
+    let resetTimer = null;
+    const cancelReset = () => {
+      clearTimeout(resetTimer);
+      resetTimer = null;
+    };
+    const hide = (now = false) => {
+      cancelReset();
+      const run = () => {
+        hideTip();
+        focus(null);
+      };
+      if (now) run();
+      else resetTimer = setTimeout(run, 150);
+    };
+    // Returns true if the event hit a day or a month label.
+    const handle = (ev) => {
+      const p = ev.target.closest && ev.target.closest("path.day");
+      if (p) {
+        cancelReset();
+        show(ev, p);
+        focus(p.dataset.m);
+        return true;
+      }
+      const label = ev.target.closest && ev.target.closest("text.month");
+      if (label) {
+        cancelReset();
+        hideTip();
+        focus(label.dataset.m);
+        return true;
+      }
+      return false;
     };
 
     svg.addEventListener("pointermove", (ev) => {
       if (ev.pointerType === "touch") return;
-      const p = ev.target.closest && ev.target.closest("path.day");
-      p ? show(ev, p) : hide();
+      if (!handle(ev)) hide();
     });
     svg.addEventListener("pointerleave", (ev) => {
       if (ev.pointerType !== "touch") hide();
     });
     svg.addEventListener("click", (ev) => {
-      const p = ev.target.closest && ev.target.closest("path.day");
-      if (!p) return hide();
-      show(ev, p);
-      if (this._config.slice_more_info) this._moreInfo();
+      if (!handle(ev)) return hide(true);
+      if (this._config.slice_more_info && ev.target.closest("path.day")) this._moreInfo();
     });
 
     const title = root.querySelector(".title");
@@ -693,13 +771,15 @@ class YearRingCard extends HTMLElement {
       svg.ring { display: block; width: 100%; height: auto; overflow: visible; touch-action: manipulation;
         font-family: var(--paper-font-body1_-_font-family, inherit); user-select: none; }
       path.day { cursor: pointer; transition: opacity .12s; }
-      .wedges:hover path.day:not(.active) { opacity: .75; }
       path.day.active { stroke: var(--primary-text-color); stroke-width: .6; }
       path.day.today { stroke: var(--primary-text-color); stroke-width: .4; stroke-opacity: .7; }
       .tick { stroke: var(--secondary-text-color); stroke-width: .35; opacity: .55; pointer-events: none; }
       .tick.seam { stroke: var(--primary-text-color); stroke-width: .6; opacity: .8; }
       .month { fill: var(--secondary-text-color); font-size: 6.2px; text-anchor: middle;
-        dominant-baseline: central; pointer-events: none; }
+        dominant-baseline: central; cursor: default; }
+      .caption { fill: var(--primary-text-color); text-anchor: middle; dominant-baseline: central;
+        font-weight: 500; pointer-events: none; }
+      .summary text { pointer-events: none; }
       .bars path { pointer-events: none; }
       .guide { fill: none; stroke: var(--primary-text-color); stroke-width: .35; stroke-dasharray: 1.2 1.2;
         opacity: .5; pointer-events: none; }
