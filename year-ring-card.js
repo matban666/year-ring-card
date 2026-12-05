@@ -6,7 +6,7 @@
  * Zero dependencies, no build step. https://github.com/matban666/year-ring-card
  */
 
-const VERSION = "2.2.1";
+const VERSION = "2.3.0";
 const REFRESH_MS = 15 * 60 * 1000;
 const STAT_TYPES = ["min", "max", "mean", "sum", "change"];
 const OPERATORS = {
@@ -21,7 +21,7 @@ const OPERATORS = {
 const DEFAULTS = {
   title: "",
   entity: "",
-  mode: "threshold", // threshold (binary) | scale (gradient)
+  mode: "threshold", // threshold (binary) | scale (gradient) | balance (two entities either side of a zero ring)
   range: "calendar_year",
   year: null,
   direction: "clockwise",
@@ -50,6 +50,13 @@ const DEFAULTS = {
   slice_more_info: false,
   show_navigation: true,
   show_range_toggle: true,
+  // balance mode
+  export_entity: "",
+  balance_view: "absolute", // absolute (both bars) | net (one bar, import - export)
+  import_side: "outer", // which side of the zero ring import goes
+  import_color: "#ef4444",
+  export_color: "#22c55e",
+  show_balance_toggle: true,
 };
 
 // Options that only mean something in one mode. Set in the other, they're
@@ -57,12 +64,15 @@ const DEFAULTS = {
 const THRESHOLD_ONLY = ["operator", "threshold", "active_color", "inactive_color"];
 const SCALE_ONLY = ["min_color", "max_color"];
 const SCALE_RANGE = ["scale_min", "scale_max"]; // scale mode, or bars in either mode
+const BALANCE_ONLY = ["export_entity", "balance_view", "import_side", "import_color", "export_color", "show_balance_toggle"];
 
 const ignoredKeys = (config) => {
   const has = (k) => config[k] !== undefined && config[k] !== null && config[k] !== "";
   const mode = config.mode || "threshold";
+  if (mode === "balance") return [...THRESHOLD_ONLY, ...SCALE_ONLY, "scale_min", "bars"].filter(has);
   const out = mode === "scale" ? THRESHOLD_ONLY.filter(has) : SCALE_ONLY.filter(has);
   if (mode !== "scale" && !config.bars) out.push(...SCALE_RANGE.filter(has));
+  out.push(...BALANCE_ONLY.filter(has));
   return out;
 };
 
@@ -89,7 +99,7 @@ const migrate = (config) => {
 };
 
 // Keys whose change forces an immediate re-fetch.
-const FETCH_KEYS = ["entity", "range", "year", "threshold", "stat_type", "operator", "valid_min", "valid_max"];
+const FETCH_KEYS = ["entity", "export_entity", "mode", "range", "year", "threshold", "stat_type", "operator", "valid_min", "valid_max"];
 
 const pad = (n) => String(n).padStart(2, "0");
 const monthKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
@@ -120,6 +130,7 @@ class YearRingCard extends HTMLElement {
     this._gen = 0; // bumped on config changes so in-flight fetches for old settings are dropped
     this._rangeOverride = null; // range picked with the on-card toggle
     this._offset = 0; // years stepped back (<= 0) or forward from the configured period
+    this._viewOverride = null; // absolute/net picked with the on-card toggle (balance mode)
   }
 
   static async getConfigElement() {
@@ -155,9 +166,13 @@ class YearRingCard extends HTMLElement {
       throw new Error("anchor must be new_year or now");
     c.anchor_angle = num(c.anchor_angle, 0);
     c.direction = c.direction === "anticlockwise" ? "anticlockwise" : "clockwise";
+    // Balance mode plots daily totals, so it defaults to the daily change of a counter.
+    if (c.mode === "balance" && config.stat_type === undefined) c.stat_type = "change";
     if (!STAT_TYPES.includes(c.stat_type)) throw new Error(`stat_type must be one of: ${STAT_TYPES.join(", ")}`);
     if (!(c.operator in OPERATORS)) throw new Error(`operator must be one of: ${Object.keys(OPERATORS).join(" ")}`);
-    if (c.mode !== "threshold" && c.mode !== "scale") throw new Error("mode must be threshold or scale");
+    if (!["threshold", "scale", "balance"].includes(c.mode)) throw new Error("mode must be threshold, scale or balance");
+    if (c.balance_view !== "absolute" && c.balance_view !== "net") throw new Error("balance_view must be absolute or net");
+    if (c.import_side !== "outer" && c.import_side !== "inner") throw new Error("import_side must be outer or inner");
     c.threshold = num(c.threshold, NaN);
     if (c.mode === "threshold" && !Number.isFinite(c.threshold)) throw new Error("threshold must be a number");
     if (c.bars !== true && c.bars !== false && c.bars !== "min_max") throw new Error("bars must be true, false or min_max");
@@ -179,6 +194,7 @@ class YearRingCard extends HTMLElement {
       this._gen++;
       this._offset = 0;
       this._rangeOverride = null;
+      this._viewOverride = null;
     }
     this._renderedKey = null;
     if (this._hass) {
@@ -214,6 +230,20 @@ class YearRingCard extends HTMLElement {
 
   _anchor() {
     return this._config.anchor ?? (this._rangeMode() === "rolling_year" ? "now" : "new_year");
+  }
+
+  _balance() {
+    return this._config.mode === "balance";
+  }
+
+  _view() {
+    return this._viewOverride || this._config.balance_view;
+  }
+
+  _toggleView(view) {
+    if (view === this._view()) return;
+    this._viewOverride = view === this._config.balance_view ? null : view;
+    this._render();
   }
 
   // Switch calendar <-> rolling, keeping the year in view: calendar year Y maps
@@ -270,7 +300,8 @@ class YearRingCard extends HTMLElement {
 
   _cacheKey() {
     const { first, last } = this._range();
-    return `${this._config.entity}|${dateKey(first)}|${dateKey(last)}`;
+    const ent = this._balance() ? `${this._config.entity}+${this._config.export_entity}` : this._config.entity;
+    return `${ent}|${dateKey(first)}|${dateKey(last)}`;
   }
 
   _stateKey() {
@@ -281,6 +312,9 @@ class YearRingCard extends HTMLElement {
   async _fetch(force) {
     const { entity } = this._config;
     if (!entity || !this._hass) return;
+    const balance = this._balance();
+    const exportEntity = this._config.export_entity;
+    if (balance && !exportEntity) return;
     const key = this._cacheKey();
     const entry = this._cache.get(key);
     if (this._inflight.has(key)) return;
@@ -296,7 +330,8 @@ class YearRingCard extends HTMLElement {
     const filtering = valid_min !== null || valid_max !== null;
     // A daily min/max/mean already contains any bad reading, so with a valid
     // range we rebuild each day from hourly statistics (also kept forever).
-    const hourly = filtering && ["min", "max", "mean"].includes(stat_type);
+    const hourly = !balance && filtering && ["min", "max", "mean"].includes(stat_type);
+    const ids = balance ? [entity, exportEntity] : [entity];
     this._inflight.add(key);
     try {
       const [stats, meta] = await Promise.all([
@@ -304,12 +339,12 @@ class YearRingCard extends HTMLElement {
           type: "recorder/statistics_during_period",
           start_time: first.toISOString(),
           end_time: new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1).toISOString(),
-          statistic_ids: [entity],
+          statistic_ids: ids,
           period: hourly ? "hour" : "day",
           types: hourly ? ["min", "max", "mean"] : STAT_TYPES,
         }),
         this._hass
-          .callWS({ type: "recorder/get_statistics_metadata", statistic_ids: [entity] })
+          .callWS({ type: "recorder/get_statistics_metadata", statistic_ids: ids })
           .catch(() => []),
       ]);
       if (gen !== this._gen) return; // settings changed while this was in flight
@@ -317,7 +352,21 @@ class YearRingCard extends HTMLElement {
         v !== null && v !== undefined && Number.isFinite(Number(v)) &&
         (valid_min === null || Number(v) >= valid_min) && (valid_max === null || Number(v) <= valid_max);
       const byDate = new Map();
-      for (const item of (stats && stats[entity]) || []) {
+      // Balance: one { imp, exp } per day, each the day's statistic for its entity
+      // (null when missing or outside the valid range).
+      if (balance) {
+        [["imp", entity], ["exp", exportEntity]].forEach(([side, id]) => {
+          for (const item of (stats && stats[id]) || []) {
+            const k = dateKey(new Date(typeof item.start === "string" ? item.start : Number(item.start)));
+            if (k < firstKey || k > lastKey) continue;
+            const day = byDate.get(k) || { imp: null, exp: null, ignored: 0 };
+            if (ok(item[stat_type])) day[side] = Number(item[stat_type]);
+            else if (item[stat_type] !== null && item[stat_type] !== undefined) day.ignored++;
+            byDate.set(k, day);
+          }
+        });
+      }
+      for (const item of (!balance && stats && stats[entity]) || []) {
         const d = new Date(typeof item.start === "string" ? item.start : Number(item.start));
         const k = dateKey(d);
         if (k < firstKey || k > lastKey) continue;
@@ -345,7 +394,7 @@ class YearRingCard extends HTMLElement {
         }
         byDate.set(k, day);
       }
-      const m = Array.isArray(meta) ? meta[0] : null;
+      const m = Array.isArray(meta) ? meta.find((x) => x.statistic_id === entity) || meta[0] : null;
       this._cache.set(key, {
         byDate,
         fetchedAt: Date.now(),
@@ -416,6 +465,16 @@ class YearRingCard extends HTMLElement {
       if (date.getTime() > lastTime) break;
       const key = dateKey(date);
       const item = entry && entry.byDate.get(key);
+      if (this._balance()) {
+        const future = date.getTime() > todayStart;
+        const imp = !future && item && item.imp !== null ? item.imp : null;
+        const exp = !future && item && item.exp !== null ? item.exp : null;
+        const recorded = imp !== null || exp !== null;
+        const net = recorded ? (imp ?? 0) - (exp ?? 0) : null;
+        const ignored = item && item.ignored ? "value outside valid range ignored" : "";
+        days.push({ i, date, key, value: net, recorded, imp, exp, net, stats: { min: null, max: null, mean: null }, state: null, ignored, isToday: key === todayKey });
+        continue;
+      }
       const raw = item ? item[stat_type] : null;
       const value = raw === null || raw === undefined || raw === "" ? null : Number(raw);
       const future = date.getTime() > todayStart;
@@ -443,6 +502,13 @@ class YearRingCard extends HTMLElement {
       return;
     }
     if (!this._hass) return;
+    if (this._balance() && !c.export_entity) {
+      root.innerHTML = `${this._style()}<ha-card><div class="placeholder">
+        <div class="ph-title">${esc(c.title || "Year Ring Card")}</div>
+        <div>Balance mode needs an <code>export_entity</code> as well as <code>entity</code> (import).</div></div></ha-card>`;
+      this._renderedKey = null;
+      return;
+    }
 
     const entry = this._cache.get(this._cacheKey());
     const stateObj = this._hass.states[c.entity];
@@ -476,9 +542,16 @@ class YearRingCard extends HTMLElement {
     const mode = this._rangeMode();
     const seg = (m, label, tip) =>
       `<button data-range="${m}" title="${tip}" aria-pressed="${m === mode}"${m === mode ? ' class="on"' : ""}>${label}</button>`;
-    const toggle = c.show_range_toggle
+    const rangeToggle = c.show_range_toggle
       ? `<div class="range-toggle" role="group" aria-label="Range">${seg("calendar_year", "Year", "Calendar year")}${seg("rolling_year", "12 mo", "Last 12 months")}</div>`
       : "";
+    const view = this._view();
+    const vseg = (v, label, tip) =>
+      `<button data-view="${v}" title="${tip}" aria-pressed="${v === view}"${v === view ? ' class="on"' : ""}>${label}</button>`;
+    const viewToggle = this._balance() && c.show_balance_toggle
+      ? `<div class="range-toggle view-toggle" role="group" aria-label="Balance">${vseg("absolute", "Both", "Import and export")}${vseg("net", "Net", "Import minus export")}</div>`
+      : "";
+    const toggle = rangeToggle || viewToggle ? `<div class="toggles">${viewToggle}${rangeToggle}</div>` : "";
     // Title and toggle share the top row (the toggle wraps below a long title,
     // still right-aligned); the period navigation always gets its own row so
     // the toggle doesn't move as the period label changes width.
@@ -574,7 +647,45 @@ class YearRingCard extends HTMLElement {
     }
     let wedges = "";
     let bars = "";
-    for (const d of days) {
+    let zero = "";
+    // Balance: a zero ring halfway across the band. Import grows one way from it,
+    // export the other (absolute), or a single net bar goes whichever way wins.
+    // Both sides share one scale so equal kWh look equal.
+    const balance = c.mode === "balance";
+    if (balance) {
+      const zeroR = (innerR + outerR) / 2;
+      const half = (outerR - innerR) / 2;
+      const net = this._view() === "net";
+      const rec = days.filter((d) => d.recorded);
+      const auto = Math.max(0, ...rec.map((d) => (net ? Math.abs(d.net) : Math.max(d.imp ?? 0, d.exp ?? 0))));
+      const mag = c.scale_max !== null && c.scale_max > 0 ? c.scale_max : auto || 1;
+      this._balanceScale = mag;
+      // Past scale_max a bar overshoots a little, like scale bars, but stays on the card.
+      const len = (v) => Math.max(minBar, Math.min(v / mag, 1.12) * half);
+      const impOut = c.import_side === "outer" ? 1 : -1;
+      const bar = (v, sign, colour, a0, a1, m) => {
+        if (!(v > 0)) return "";
+        const r = zeroR + sign * len(v);
+        const [r0, r1] = sign > 0 ? [zeroR, Math.min(r, S / 2 - 0.5)] : [Math.max(r, innerR * 0.72), zeroR];
+        return `<path class="bar" data-m="${m}" d="${wedge(r0, r1, a0, a1)}" style="fill:${esc(colour)}"/>`;
+      };
+      for (const d of days) {
+        const [lo, hi] = span(d.i);
+        const a0 = lo + gap / 2;
+        const a1 = hi - gap / 2;
+        const m = monthKey(d.date);
+        const cls = `day${d.isToday && c.highlight_today ? " today" : ""}`;
+        wedges += `<path class="${cls}" data-i="${d.i}" data-m="${m}" d="${wedge(innerR, outerR, a0, a1)}" style="fill:${esc(c.no_data_color)}"/>`;
+        if (!d.recorded) continue;
+        if (net) {
+          bars += d.net >= 0 ? bar(d.net, impOut, c.import_color, a0, a1, m) : bar(-d.net, -impOut, c.export_color, a0, a1, m);
+        } else {
+          bars += bar(d.imp, impOut, c.import_color, a0, a1, m) + bar(d.exp, -impOut, c.export_color, a0, a1, m);
+        }
+      }
+      zero = `<circle class="zero" cx="${cx}" cy="${cy}" r="${f(zeroR)}"/>`;
+    }
+    for (const d of balance ? [] : days) {
       const [lo, hi] = span(d.i);
       const a0 = lo + gap / 2;
       const a1 = hi - gap / 2;
@@ -659,7 +770,7 @@ class YearRingCard extends HTMLElement {
     const summary = c.show_center_summary ? `<g class="summary">${this._summary(days, null)}</g>` : "";
 
     return `<svg class="ring" viewBox="0 0 ${S} ${S}" role="img" aria-label="${esc(this._ariaLabel(days))}">
-      ${defs}<g class="wedges">${wedges}</g><g class="bars">${bars}</g>${guide}${ticks}${labels}${pip}${summary}</svg>`;
+      ${defs}<g class="wedges">${wedges}</g><g class="bars">${bars}</g>${zero}${guide}${ticks}${labels}${pip}${summary}</svg>`;
   }
 
   // Centre readout for a set of days: the whole period, or one month (with a
@@ -673,6 +784,32 @@ class YearRingCard extends HTMLElement {
     const text = (cls, y, size, body, extra = "") =>
       `<text class="${cls}" x="${cx}" y="${f(y)}" style="font-size:${f(size)}px${extra}">${esc(body)}</text>`;
     let out = "";
+
+    if (c.mode === "balance") {
+      const big = clamp(innerR * 0.3, 7, 26);
+      const small = clamp(innerR * 0.13, 4, 10);
+      const sum = (k) => rec.reduce((a, d) => a + (d[k] ?? 0), 0);
+      const imp = sum("imp");
+      const exp = sum("exp");
+      const net = imp - exp;
+      const yBig = cy - small * 0.6;
+      if (caption) out += text("caption", yBig - big * 1.05, small, caption);
+      if (loading || !n) {
+        out += text("big", yBig, big, "–");
+        return out + text("sub", yBig + big * 0.85, small, loading ? "loading…" : "no data");
+      }
+      const bigStr = this._fmtVal(Math.abs(net));
+      const tagStr = net >= 0 ? "net import" : "net export";
+      const estW = bigStr.length * big * 0.56 + small * (0.3 + tagStr.length * 0.55);
+      const bigSize = big * Math.min(1, (innerR * 1.55) / estW);
+      const colour = net >= 0 ? c.import_color : c.export_color;
+      out += `<text class="big" x="${cx}" y="${f(yBig)}" style="font-size:${f(bigSize)}px">${esc(bigStr)}<tspan class="tag" dx="${f(small * 0.3)}" dy="${f(bigSize * 0.2)}" style="font-size:${f(small)}px;fill:${esc(colour)}">${tagStr}</tspan></text>`;
+      const y1 = yBig + big / 2 + small * 0.75;
+      out += `<text class="sub" x="${cx}" y="${f(y1)}" style="font-size:${f(small)}px">` +
+        `<tspan style="fill:${esc(c.import_color)}">import</tspan> ${esc(this._fmtVal(imp, false))} · ` +
+        `<tspan style="fill:${esc(c.export_color)}">export</tspan> ${esc(this._fmtVal(exp, false))}</text>`;
+      return out + text("sub", y1 + small * 1.2, small * 0.85, days(n));
+    }
 
     if (scale) {
       const big = clamp(innerR * 0.3, 7, 26);
@@ -763,6 +900,7 @@ class YearRingCard extends HTMLElement {
     const c = this._config;
     const r = days.filter((d) => d.recorded).length;
     if (c.mode === "scale") return `${c.title || c.entity}: daily ${c.stat_type} over ${r} recorded days`;
+    if (c.mode === "balance") return `${c.title || c.entity}: daily import and export over ${r} recorded days`;
     const t = days.filter((d) => d.state === true).length;
     return `${c.title || c.entity}: ${t} of ${r} recorded days with ${c.stat_type} ${c.operator} ${c.threshold}`;
   }
@@ -784,6 +922,19 @@ class YearRingCard extends HTMLElement {
         dateStr = d.date.toLocaleDateString(lang, { day: "numeric", month: "short", year: "numeric" });
       } catch (_) {
         dateStr = d.date.toDateString();
+      }
+      if (c.mode === "balance") {
+        const fv = (v) => (v === null ? "—" : this._fmtVal(v));
+        const net = d.net;
+        const netRow = net === null
+          ? `<div class="t-status">No data</div>`
+          : `<div>net ${net >= 0 ? "import" : "export"}: <b style="color:${esc(net >= 0 ? c.import_color : c.export_color)}">${esc(this._fmtVal(Math.abs(net)))}</b></div>`;
+        tip.innerHTML = `<div class="t-date">${esc(dateStr)}</div>
+          <div><span style="color:${esc(c.import_color)}">import</span>: <b>${esc(fv(d.imp))}</b></div>
+          <div><span style="color:${esc(c.export_color)}">export</span>: <b>${esc(fv(d.exp))}</b></div>
+          ${netRow}${d.ignored ? `<div class="t-ign">${esc(d.ignored)}</div>` : ""}`;
+        this._placeTip(ev, tip, wrap, path);
+        return;
       }
       const valStr = d.value === null ? "—" : this._fmtVal(d.value);
       const statName = ["sum", "change"].includes(c.stat_type) ? "total" : c.stat_type;
@@ -810,6 +961,9 @@ class YearRingCard extends HTMLElement {
       tip.innerHTML = `<div class="t-date">${esc(dateStr)}</div>
         ${spanRow ? "" : `<div>${esc(statName)}: <b>${esc(valStr)}</b></div>`}${spanRow}
         ${statusRow}${d.ignored ? `<div class="t-ign">${esc(d.ignored)}</div>` : ""}`;
+      this._placeTip(ev, tip, wrap, path);
+    };
+    this._placeTip = (ev, tip, wrap, path) => {
       tip.hidden = false;
       const box = wrap.getBoundingClientRect();
       const x = ev.clientX - box.left;
@@ -913,8 +1067,11 @@ class YearRingCard extends HTMLElement {
     const next = root.querySelector(".next");
     if (prev) prev.addEventListener("click", () => this._step(-1));
     if (next) next.addEventListener("click", () => this._step(1));
-    root.querySelectorAll(".range-toggle button").forEach((b) =>
+    root.querySelectorAll(".range-toggle button[data-range]").forEach((b) =>
       b.addEventListener("click", () => this._toggleRange(b.dataset.range))
+    );
+    root.querySelectorAll(".range-toggle button[data-view]").forEach((b) =>
+      b.addEventListener("click", () => this._toggleView(b.dataset.view))
     );
   }
 
@@ -931,7 +1088,8 @@ class YearRingCard extends HTMLElement {
         background: var(--ha-card-background, var(--card-background-color)); color: var(--primary-text-color); }
       .header { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 8px; }
       .top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-      .top .range-toggle { margin-left: auto; }
+      .top .toggles { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+      .zero { fill: none; stroke: var(--primary-text-color); stroke-width: .4; opacity: .6; pointer-events: none; }
       .nav-row { display: flex; justify-content: flex-end; }
       .nav-row.nav-only { justify-content: center; }
       .title { font-size: var(--ha-card-header-font-size, 20px); font-weight: 500; line-height: 1.4;
@@ -1013,6 +1171,12 @@ const SELECTOR = {
 
 const LABELS = {
   entity: "Entity",
+  export_entity: "Export entity",
+  balance_view: "Show",
+  import_side: "Import side",
+  import_color: "Import colour",
+  export_color: "Export colour",
+  show_balance_toggle: "Both / Net toggle",
   title: "Title",
   mode: "Mode",
   stat_type: "Daily statistic",
@@ -1047,13 +1211,14 @@ const LABELS = {
 
 const HELPERS = {
   stat_type: "Which daily long-term statistic each day uses.",
+  export_entity: "Balance mode: plotted on the other side of the zero ring from Entity (import).",
   threshold: "A day is triggered when its statistic passes this test.",
   active_color: `Any CSS colour. Default ${DEFAULTS.active_color}`,
   inactive_color: `Default ${DEFAULTS.inactive_color}`,
   min_color: `Colour at scale min. Default ${DEFAULTS.min_color}`,
   max_color: `Colour at scale max. Default ${DEFAULTS.max_color}`,
   scale_min: "Value at the inner ring and low colour. Blank = lowest in period.",
-  scale_max: "Value at the outer ring and high colour. Blank = highest in period.",
+  scale_max: "Value at the outer ring and high colour (balance: at the band's edges). Blank = highest in period.",
   year: "Calendar year to show. Blank = this year.",
   anchor: "What sits at the anchor angle.",
   anchor_angle: "0 = top, 90 = right.",
@@ -1064,6 +1229,7 @@ const HELPERS = {
 
 function editorSchema(c) {
   const scale = c.mode === "scale";
+  const balance = c.mode === "balance";
   const grid = (schema) => ({ type: "grid", name: "", schema });
   const section = (title, icon, schema) => ({ type: "expandable", name: "", title, icon, schema });
   const main = [
@@ -1072,7 +1238,12 @@ function editorSchema(c) {
     grid([
       {
         name: "mode",
-        selector: { select: { mode: "dropdown", options: opts([["threshold", "Threshold (count days)"], ["scale", "Scale (colour by value)"]]) } },
+        selector: {
+          select: {
+            mode: "dropdown",
+            options: opts([["threshold", "Threshold (count days)"], ["scale", "Scale (colour by value)"], ["balance", "Balance (import vs export)"]]),
+          },
+        },
       },
       {
         name: "stat_type",
@@ -1080,7 +1251,23 @@ function editorSchema(c) {
       },
     ]),
   ];
-  if (!scale) {
+  if (balance) {
+    main.splice(1, 0, { name: "export_entity", required: true, selector: { entity: {} } });
+    main.push(
+      grid([
+        { name: "balance_view", selector: { select: { mode: "dropdown", options: opts([["absolute", "Import and export"], ["net", "Net (import - export)"]]) } } },
+        { name: "import_side", selector: { select: { mode: "dropdown", options: opts([["outer", "Outside the zero ring"], ["inner", "Inside the zero ring"]]) } } },
+      ]),
+      grid([
+        { name: "import_color", selector: SELECTOR.text },
+        { name: "export_color", selector: SELECTOR.text },
+      ]),
+      grid([
+        { name: "scale_max", selector: SELECTOR.number },
+        { name: "show_balance_toggle", selector: SELECTOR.bool },
+      ])
+    );
+  } else if (!scale) {
     main.push(
       grid([
         { name: "operator", selector: { select: { mode: "dropdown", options: Object.keys(OPERATORS).map((o) => ({ value: o, label: o })) } } },
@@ -1094,7 +1281,7 @@ function editorSchema(c) {
   } else {
     main.push(grid([{ name: "min_color", selector: SELECTOR.text }, { name: "max_color", selector: SELECTOR.text }]));
   }
-  main.push({
+  if (!balance) main.push({
     name: "bars",
     selector: {
       select: {
@@ -1103,7 +1290,7 @@ function editorSchema(c) {
       },
     },
   });
-  if (scale || c.bars) {
+  if (!balance && (scale || c.bars)) {
     main.push(grid([{ name: "scale_min", selector: SELECTOR.number }, { name: "scale_max", selector: SELECTOR.number }]));
   }
 
@@ -1176,10 +1363,12 @@ class YearRingCardEditor extends HTMLElement {
     const c = this._config;
     const d = {};
     for (const k of ["mode", "stat_type", "operator", "range", "direction", "bars", "show_navigation", "show_range_toggle",
+      "balance_view", "import_side", "show_balance_toggle",
       "show_month_ticks", "show_month_labels", "show_center_summary", "highlight_today", "slice_more_info", "inner_radius", "gap_angle"]) {
       d[k] = DEFAULTS[k];
     }
     const bars = c.bars === "min_max" ? "min_max" : c.bars ? "value" : "off";
+    if (c.mode === "balance") d.stat_type = "change";
     return { ...d, anchor_angle: 0, ...c, anchor: c.anchor ?? "auto", bars };
   }
 
@@ -1216,17 +1405,22 @@ class YearRingCardEditor extends HTMLElement {
     // Drop blanks, and defaults the user didn't already have in their YAML,
     // so the config stays short.
     for (const k of Object.keys(c)) {
-      if (k === "type" || k === "entity") continue;
+      if (k === "type" || k === "entity" || k === "export_entity") continue;
+      // Balance defaults stat_type to change, so an explicit min must stay.
+      if (k === "stat_type" && c.mode === "balance") continue;
       if (c[k] === undefined || c[k] === null || c[k] === "") delete c[k];
       else if (c[k] === (k === "anchor_angle" ? 0 : DEFAULTS[k]) && prev[k] !== c[k]) delete c[k];
     }
     // Switching mode, or turning bars off, removes the options that no longer apply.
     const mode = c.mode || "threshold";
     if (mode !== (prev.mode || "threshold")) {
-      for (const k of mode === "scale" ? THRESHOLD_ONLY : SCALE_ONLY) delete c[k];
+      const drop = { scale: [...THRESHOLD_ONLY, ...BALANCE_ONLY], threshold: [...SCALE_ONLY, ...BALANCE_ONLY], balance: [...THRESHOLD_ONLY, ...SCALE_ONLY, "bars", "scale_min"] }[mode];
+      for (const k of drop) delete c[k];
       if (mode === "threshold" && c.threshold === undefined) c.threshold = DEFAULTS.threshold;
+      if (mode === "balance") c.stat_type = "change";
+      else if (prev.mode === "balance" && c.stat_type === "change") delete c.stat_type;
     }
-    if (mode !== "scale" && !c.bars) for (const k of SCALE_RANGE) delete c[k];
+    if (mode !== "scale" && mode !== "balance" && !c.bars) for (const k of SCALE_RANGE) delete c[k];
     this._config = c;
     this._render();
     this._fire(c);
@@ -1246,7 +1440,7 @@ if (!window.customCards.some((c) => c.type === "year-ring-card")) {
   window.customCards.push({
     type: "year-ring-card",
     name: "Year Ring Card",
-    description: "A year of days as a ring, from long-term statistics: count days past a threshold, or colour each day by its value.",
+    description: "A year of days as a ring, from long-term statistics: count days past a threshold, colour each day by its value, or balance import against export.",
     preview: true,
     documentationURL: "https://github.com/matban666/year-ring-card",
   });

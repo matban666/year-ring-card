@@ -4,9 +4,10 @@
   <img src="https://raw.githubusercontent.com/matban666/year-ring-card/main/images/screenshot.png" alt="Threshold mode: battery-empty days over the last 12 months" width="270">
   <img src="https://raw.githubusercontent.com/matban666/year-ring-card/main/images/screenshot-min-max.png" alt="Scale mode with min-to-max bars: daily outside temperature over the last 12 months" width="270">
   <img src="https://raw.githubusercontent.com/matban666/year-ring-card/main/images/screenshot-solar.png" alt="Scale mode with value bars: daily solar generation over the last 12 months" width="270">
+  <img src="https://raw.githubusercontent.com/matban666/year-ring-card/main/images/screenshot-balance.png" alt="Balance mode: daily grid import and export for 2026" width="270">
 </p>
 
-A Home Assistant Lovelace card that draws a year as a ring of day slices: either a calendar year, or the last 365 days up to today. Each day is coloured from the entity's **long-term statistics** in one of two ways. In threshold mode it is a yes/no test, such as "the battery's daily minimum was at or below 10%". In scale mode it is a colour gradient, such as each day's low temperature on a blue-to-red scale. Long-term statistics are never purged, so the ring still fills in long after the recorder's 10-day short-term history has gone.
+A Home Assistant Lovelace card that draws a year as a ring of day slices: either a calendar year, or the last 365 days up to today. Each day is drawn from the entity's **long-term statistics** in one of three ways. In threshold mode it is a yes/no test, such as "the battery's daily minimum was at or below 10%". In scale mode it is a colour gradient, such as each day's low temperature on a blue-to-red scale. In balance mode two entities face each other across a zero ring, such as grid import and export. Long-term statistics are never purged, so the ring still fills in long after the recorder's 10-day short-term history has gone.
 
 - Every day gets the same angle (360 / 365 or 366), so February really is narrower than January.
 - Clockwise or anticlockwise, with any start angle.
@@ -64,8 +65,13 @@ threshold: 10
 | `year` | current year | The calendar year to show. Ignored for `rolling_year`. |
 | `anchor` | `new_year` for a calendar year, `now` for a rolling year | The point in the year that sits at `anchor_angle`. `new_year` is the start of 1 January. `now` is the end of today, so today is the last slice before the anchor. See [Orientation](#orientation). |
 | `anchor_angle` | `0` | Where the anchor sits, in degrees clockwise from 12 o'clock. |
-| `mode` | `threshold` | `threshold` colours each day by a yes/no test. `scale` colours each day along a gradient. See [Scale mode](#scale-mode). |
-| `stat_type` | `min` | `min`, `max` or `mean` for measurement sensors; `sum` or `change` for total/energy sensors. `change` is the amount the total grew that day. |
+| `mode` | `threshold` | `threshold` colours each day by a yes/no test. `scale` colours each day along a gradient. `balance` plots `entity` (import) and `export_entity` either side of a zero ring. See [Scale mode](#scale-mode) and [Balance mode](#balance-mode). |
+| `export_entity` | none | Balance mode, **required** there. The entity plotted on the other side of the zero ring from `entity`. |
+| `balance_view` | `absolute` | Balance mode. `absolute` draws import and export as two bars; `net` draws one bar of import minus export, on whichever side wins. This is the view at load; the header toggle switches it on the card. |
+| `import_side` | `outer` | Balance mode. `outer` puts import outside the zero ring and export inside; `inner` swaps them. |
+| `import_color` / `export_color` | `#ef4444` / `#22c55e` | Balance mode. Bar colours, also used in the tooltip and centre. |
+| `show_balance_toggle` | `true` | Balance mode. A **Both / Net** toggle in the header. |
+| `stat_type` | `min` (`change` in balance mode) | `min`, `max` or `mean` for measurement sensors; `sum` or `change` for total/energy sensors. `change` is the amount the total grew that day. |
 | `operator` | `<=` | Threshold mode. `<`, `<=`, `>`, `>=`, `==` or `!=`. Quote it in YAML. |
 | `threshold` | `10` | Threshold mode. The number each day's value is compared against. |
 | `bars` | `false` | `false` fills every slice from the inner to the outer ring. `true` draws each day as a bar from the inner ring to its value. `min_max` draws each day as a bar from its daily min to its daily max. Works in either mode. See [Bar length](#bar-length). |
@@ -204,6 +210,26 @@ scale_max: 30
 - **Automatic scale:** covers the lowest daily min and the highest daily max in the period.
 - **Tooltip:** shows the day's min and max. In scale mode every day's tooltip shows its min, max and average, whatever the bar style.
 - **Days without min and max:** statistics that only have a sum (energy meters and similar) have no min or max, so those days fall back to a bar from the inner ring.
+
+## Balance mode
+
+Two daily totals that pull in opposite directions, such as grid import and export, drawn either side of a zero ring halfway across the band.
+
+```yaml
+type: custom:year-ring-card
+title: Grid
+mode: balance
+entity: sensor.grid_import_today      # daily-resetting or ever-growing kWh counters both work
+export_entity: sensor.grid_export_today
+```
+
+- **Both** (`balance_view: absolute`): import grows outward from the zero ring and export inward (or the other way with `import_side: inner`), so a day with both shows two bars.
+- **Net**: one bar of import minus export, outward on a net-import day and inward on a net-export day.
+- **Scale:** both sides share one scale, so equal amounts look equal. `scale_max` sets the amount that reaches the band's edge; leave it out to use the largest day in the period. Bigger days overshoot slightly.
+- **Tooltip:** the day's import, export and net.
+- **Centre:** the period's net total, labelled net import or net export, with the import and export totals and the number of days. Hovering a month shows that month's figures.
+- **`stat_type`** defaults to `change`, the amount each counter grew that day. `valid_min` / `valid_max` drop a side's daily value outside that range.
+- Money works too: an import-cost and an export-earnings sensor give a ring of daily £ in and out.
 
 ## Orientation
 
